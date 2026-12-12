@@ -1,5 +1,5 @@
 /*
- * Topic of the day
+ * Topic Draw
  *
  * Draws one random topic from a domain for today, for the weekend, or for
  * any time. Everything is stored in this browser's localStorage; there is no
@@ -13,6 +13,9 @@
    * ---------------------------------------------------------------- */
 
   const LIB = window.TOPIC_LIBRARY || [];
+  const APP_NAME = 'Topic Draw';
+  // The key keeps the app's first name on purpose: renaming it would orphan
+  // everything people have already saved in their browsers.
   const STORE_KEY = 'topic-of-the-day:v1';
   const VIEWS = ['draw', 'topics', 'history'];
   const CUSTOM_HUES = [30, 120, 275, 170, 320, 75, 210, 0];
@@ -22,9 +25,9 @@
     'August', 'September', 'October', 'November', 'December'];
 
   const SLOTS = {
-    day: { tab: 'Today', label: 'Day', board: 'Topic of the day', draw: 'Draw today’s topic' },
-    weekend: { tab: 'Weekend', label: 'Weekend', board: 'Topic of the weekend', draw: 'Draw the weekend topic' },
-    free: { tab: 'Any time', label: 'Any time', board: 'Topic for any time', draw: 'Draw a topic' }
+    day: { tab: 'Today', label: 'Day', draw: 'Draw today’s topic' },
+    weekend: { tab: 'Weekend', label: 'Weekend', draw: 'Draw the weekend topic' },
+    free: { tab: 'Any time', label: 'Any time', draw: 'Draw a topic' }
   };
 
   // Study prompts for domains that do not bring their own (the ones you create).
@@ -559,7 +562,7 @@
     }
 
     return '<div class="pad" data-stack="' + Math.min(2, src.left) + '">' +
-      '<div class="board"><i class="hole"></i><span>' + SLOTS[mode].board + '</span><i class="hole"></i></div>' +
+      '<div class="board"><i class="hole"></i><span>' + APP_NAME + '</span><i class="hole"></i></div>' +
       '<article class="sheet' + (fresh ? ' fresh' : '') + '" id="sheet" data-slot="' + mode + '" data-state="' + st + '" data-red="' + dt.red + '">' +
         '<div class="sheet-date">' +
           '<p class="weekday">' + dt.weekday + '</p>' +
