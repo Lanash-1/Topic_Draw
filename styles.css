@@ -906,6 +906,23 @@ a.soft { text-underline-offset: 2px; }
 .data { margin-top: 18px; }
 .data > .soft { max-width: 62ch; padding-top: 12px; }
 
+/* Sync: the account box on the History page, the status line on the Draw page */
+.sync-box {
+  max-width: 62ch;
+  margin-top: 16px;
+  padding: 16px 18px 18px;
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+  background: var(--sheet);
+}
+
+.sync-box:empty, .sync-line:empty { display: none; }
+.sync-box p + p { margin-top: 6px; }
+.sync-box b { font-weight: 600; overflow-wrap: anywhere; }
+
+.sync-line { margin-top: -8px; font-size: 13px; }
+.sync-line a { color: inherit; text-underline-offset: 2px; }
+
 @media (min-width: 760px) {
   .panel { padding: 24px 26px 28px; }
   .tlist { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 36px; }

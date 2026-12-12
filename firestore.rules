@@ -1,0 +1,28 @@
+rules_version = '2';
+
+// Topic Draw: each signed-in person can read and write their own items and
+// nothing else. Paste this into the Firebase console under
+// Firestore Database, Rules, then publish.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    match /users/{uid}/items/{itemId} {
+      allow read: if request.auth != null && request.auth.uid == uid;
+
+      allow create, update: if request.auth != null && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['kind', 'updatedAt', 'deleted', 'json', 'syncedAt'])
+        && request.resource.data.keys().hasAll(['kind', 'updatedAt', 'deleted', 'json', 'syncedAt'])
+        && request.resource.data.kind in ['entry', 'library']
+        && request.resource.data.updatedAt is number
+        && request.resource.data.deleted is bool
+        && request.resource.data.json is string
+        && request.resource.data.json.size() < 250000
+        && request.resource.data.syncedAt == request.time;
+    }
+
+    // Everything else is closed.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

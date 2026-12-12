@@ -2,8 +2,10 @@
  * Topic Draw
  *
  * Draws one random topic from a domain for today, for the weekend, or for
- * any time. Everything is stored in this browser's localStorage; there is no
- * server. The built-in library lives in topics.js.
+ * any time. Everything is stored in this browser's localStorage, so the site
+ * works with no server at all. Signing in is optional (see the Sync section
+ * and sync-firebase.js) and keeps a copy in the visitor's own account.
+ * The built-in library lives in topics.js.
  */
 (function () {
   'use strict';
@@ -137,7 +139,11 @@
       removed: {},      // built-in topics you removed: { topicId: 1 }
       off: {},          // domains left out of draws: { domainId: 1 }
       cycle: {},        // when each domain was last started over: { domainId: timestamp }
-      log: []           // every topic drawn, newest first
+      libAt: 0,         // when any of the five library fields above last changed
+      log: [],          // every topic drawn, newest first
+      gone: {},         // history entries removed while syncing: { entryId: when }
+      sync: { uid: '', since: 0 },   // the account this device's data belongs to, and how far it has read
+      dirty: {}         // what still has to be sent to that account: { entryId or 'library': 1 }
     };
   }
 
@@ -148,10 +154,15 @@
   }
 
   function cleanEntry(e) {
+    const slot = SLOTS[e.slot] ? e.slot : 'free';
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(e.date) ? e.date : dayKey(new Date());
+    const drawnAt = num(e.drawnAt);
     return {
-      id: str(e.id) || uid(),
-      slot: SLOTS[e.slot] ? e.slot : 'free',
-      date: /^\d{4}-\d{2}-\d{2}$/.test(e.date) ? e.date : dayKey(new Date()),
+      // A day or a weekend has one entry, so its id is its date: two devices
+      // that each draw for the same day then agree on which entry it is.
+      id: slot === 'free' ? (str(e.id).replace(/[^\w-]/g, '').replace(/^library$/, '') || uid()) : slot + '-' + date,
+      slot: slot,
+      date: date,
       topicId: str(e.topicId),
       title: str(e.title, 120),
       desc: str(e.desc, 300),
@@ -160,7 +171,9 @@
       domainId: str(e.domainId),
       domainName: str(e.domainName, 80),
       hue: num(e.hue),
-      drawnAt: num(e.drawnAt),
+      createdAt: num(e.createdAt) || drawnAt,
+      updatedAt: num(e.updatedAt) || Math.max(drawnAt, num(e.doneAt), 1),
+      drawnAt: drawnAt,
       done: !!e.done,
       doneAt: num(e.doneAt),
       steps: Array.isArray(e.steps) ? e.steps.map(Boolean) : [],
@@ -169,8 +182,10 @@
     };
   }
 
-  // Accepts anything (old saves, pasted backups) and returns a well-formed state.
-  function normalize(raw) {
+  // Accepts anything (old saves, pasted backups, data from the account) and
+  // returns a well-formed state. `own` is true only for this device's own save,
+  // whose sync bookkeeping is kept.
+  function normalize(raw, own) {
     const s = blankState();
     if (!raw || typeof raw !== 'object') return s;
     if (SLOTS[raw.mode]) s.mode = raw.mode;
@@ -190,24 +205,40 @@
     if (raw.cycle && typeof raw.cycle === 'object') {
       Object.keys(raw.cycle).forEach((id) => { s.cycle[id] = num(raw.cycle[id]); });
     }
+    s.libAt = num(raw.libAt);
     if (Array.isArray(raw.log)) {
-      s.log = raw.log.filter((e) => e && typeof e === 'object' && typeof e.title === 'string').map(cleanEntry);
+      const seen = {};
+      s.log = raw.log
+        .filter((e) => e && typeof e === 'object' && typeof e.title === 'string')
+        .map(cleanEntry)
+        .filter((e) => (seen[e.id] ? false : (seen[e.id] = true)));
+      sortLog(s.log);
+    }
+    if (own) {
+      if (raw.gone && typeof raw.gone === 'object') Object.keys(raw.gone).forEach((id) => { s.gone[id] = num(raw.gone[id]); });
+      if (raw.dirty && typeof raw.dirty === 'object') Object.keys(raw.dirty).forEach((id) => { s.dirty[id] = 1; });
+      if (raw.sync && typeof raw.sync === 'object') s.sync = { uid: str(raw.sync.uid), since: num(raw.sync.since) };
     }
     return s;
   }
 
+  // Newest first; entries created at the same moment keep their order.
+  function sortLog(log) {
+    log.sort((a, b) => b.createdAt - a.createdAt);
+  }
+
   let storageOk = true;
-  let dirty = false;          // notes typed but not yet written to storage
+  let unsaved = false;        // notes typed but not yet written to storage
 
   function loadState() {
     let raw = null;
     try { raw = localStorage.getItem(STORE_KEY); } catch (err) { storageOk = false; }
     if (!raw) return blankState();
-    try { return normalize(JSON.parse(raw)); } catch (err) { return blankState(); }
+    try { return normalize(JSON.parse(raw), true); } catch (err) { return blankState(); }
   }
 
   function save() {
-    dirty = false;
+    unsaved = false;
     try {
       localStorage.setItem(STORE_KEY, JSON.stringify(state));
       storageOk = true;
@@ -351,15 +382,20 @@
     const got = pick(source(), []);
     if (!got) { commit(); return; }   // the sheet explains why
     const now = new Date();
+    const date = mode === 'weekend' ? dayKey(weekendStart(now)) : dayKey(now);
     const e = {
-      id: uid(),
+      id: mode === 'free' ? uid() : mode + '-' + date,
       slot: mode,
-      date: mode === 'weekend' ? dayKey(weekendStart(now)) : dayKey(now),
+      date: date,
+      createdAt: Date.now(),
       skipped: []
     };
     setTopic(e, got);
     tearOff();
+    delete state.gone[e.id];
+    state.log = state.log.filter((x) => x.id !== e.id);
     state.log.unshift(e);
+    touch(e);
     showDrawn(e);
   }
 
@@ -373,6 +409,7 @@
     e.skipped.push(e.topicId);
     if (e.skipped.length > 40) e.skipped.shift();
     setTopic(e, got);
+    touch(e);
     tearOff();
     showDrawn(e);
   }
@@ -650,7 +687,8 @@
     return '<div class="draw">' +
       segHtml(mode) + drawChips(src) +
       '<div class="pad-col">' + padHtml(mode, new Date(), e, src) + '</div>' +
-      '<div class="desk">' + (e ? deskHtml(e) : idleHtml()) + '</div>' +
+      '<div class="desk">' + (e ? deskHtml(e) : idleHtml()) +
+        '<p class="sync-line soft" data-sync-slot="line">' + syncLineHtml() + '</p></div>' +
       '</div>';
   }
 
@@ -788,9 +826,10 @@
       body += '</ul>';
     }
 
-    const dataNote = storageOk
-      ? 'Everything is saved in this browser, on this device only. Copy a backup to keep it safe or to move it to another device.'
-      : 'This browser is blocking storage, so nothing is kept after you close the page. Copy a backup before you leave.';
+    let dataNote;
+    if (!storageOk) dataNote = 'This browser is blocking storage, so nothing is kept after you close the page. Copy a backup before you leave.';
+    else if (sync.user) dataNote = 'A backup is a copy of everything as text. It is worth taking one before you erase or restore.';
+    else dataNote = 'Everything is saved in this browser, on this device only. Copy a backup to keep it safe or to move it to another device.';
 
     return '<div class="page">' +
       '<div class="page-head"><h1>History</h1>' +
@@ -799,7 +838,8 @@
         : 'What you have drawn and studied.') + '</p></div>' +
       body +
       '<section class="block data">' +
-        '<div class="block-head"><h2>Your data</h2></div>' +
+        '<div class="block-head"><h2>' + (sync.backend ? 'Sync and backup' : 'Your data') + '</h2></div>' +
+        '<div class="sync-box" data-sync-slot="box">' + syncBoxHtml() + '</div>' +
         '<p class="soft">' + dataNote + '</p>' +
         '<div class="link-row">' +
           '<button type="button" class="btn quiet small" data-action="backup">Copy backup</button>' +
@@ -884,7 +924,7 @@
       };
     }
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { el.hidden = true; }, undo ? 7000 : 3500);
+    toastTimer = setTimeout(() => { el.hidden = true; }, undo ? 7000 : Math.max(3500, msg.length * 70));
   }
 
   function announce(msg) {
@@ -962,7 +1002,10 @@
       list.push({ id: 'c/' + uid(), t: t });
       added++;
     });
-    if (added) invalidate();
+    if (added) {
+      invalidate();
+      touchLibrary();
+    }
     return added;
   }
 
@@ -971,6 +1014,337 @@
     if (!n) return 'Give the domain a name.';
     if (allDomains().some((d) => d.id !== exceptId && d.name.toLowerCase() === n)) return 'You already have a domain with that name.';
     return '';
+  }
+
+  /* ---------------------------------------------------------------- *
+   * Sync (optional)
+   *
+   * With no sync service the site runs from localStorage alone and none
+   * of this does anything. With one (see sync-firebase.js), a signed-in
+   * visitor's data is kept as one item per history entry plus one item
+   * for the library. Every item carries the time it last changed, and on
+   * every device the newer version of an item wins. Removing a history
+   * entry leaves a marker behind, so that the removal travels too and
+   * the entry does not come back from another device.
+   * ---------------------------------------------------------------- */
+
+  const PULL_OVERLAP = 2 * 60 * 1000;   // re-read a little, in case two devices saved at the same moment
+  const LIBRARY_FIELDS = ['domains', 'extra', 'removed', 'off', 'cycle'];
+
+  const sync = {
+    backend: null,    // the sync service, once it has loaded
+    ready: false,     // true once we know whether anyone is signed in
+    user: null,       // { uid, name, email }
+    busy: false,
+    again: false,     // something changed while a sync was running
+    error: '',
+    at: 0,            // when the last sync finished
+    timer: 0
+  };
+
+  // Every change to an entry or to the library goes through one of these
+  // three, so that sync knows what to send.
+  function touch(e, delay) {
+    e.updatedAt = Date.now();
+    if (state.sync.uid) state.dirty[e.id] = 1;
+    queueSync(delay);
+  }
+
+  function touchLibrary() {
+    state.libAt = Date.now();
+    if (state.sync.uid) state.dirty.library = 1;
+    queueSync();
+  }
+
+  function dropEntry(i) {
+    const gone = state.log.splice(i, 1)[0];
+    if (state.sync.uid) {
+      state.gone[gone.id] = Date.now();
+      state.dirty[gone.id] = 1;
+      queueSync();
+    }
+    return gone;
+  }
+
+  function libraryPart() {
+    const out = {};
+    LIBRARY_FIELDS.forEach((k) => { out[k] = state[k]; });
+    return out;
+  }
+
+  function hasLibraryEdits() {
+    return state.domains.length > 0 ||
+      ['removed', 'off', 'cycle'].some((k) => Object.keys(state[k]).length > 0) ||
+      Object.keys(state.extra).some((k) => state.extra[k].length > 0);
+  }
+
+  function setLibrary(raw) {
+    const lib = normalize(raw);
+    LIBRARY_FIELDS.forEach((k) => { state[k] = lib[k]; });
+    invalidate();
+  }
+
+  // Used once, when a device that already has edits of its own joins an
+  // account: keep everything from both sides.
+  function mergeLibrary(raw) {
+    const lib = normalize(raw);
+    const addMissing = (into, from) => {
+      const have = {};
+      into.forEach((t) => { have[t.id] = true; });
+      from.forEach((t) => { if (!have[t.id]) into.push(t); });
+    };
+    lib.domains.forEach((d) => {
+      const mine = state.domains.find((x) => x.id === d.id);
+      if (mine) addMissing(mine.topics, d.topics); else state.domains.push(d);
+    });
+    Object.keys(lib.extra).forEach((k) => { addMissing(state.extra[k] || (state.extra[k] = []), lib.extra[k]); });
+    Object.keys(lib.removed).forEach((k) => { state.removed[k] = 1; });
+    Object.keys(lib.off).forEach((k) => { state.off[k] = 1; });
+    Object.keys(lib.cycle).forEach((k) => { state.cycle[k] = Math.max(state.cycle[k] || 0, lib.cycle[k]); });
+    invalidate();
+  }
+
+  // Takes items read from the account and keeps whichever side is newer.
+  // Returns true if anything on this device changed.
+  function applyRemote(items, first) {
+    let changed = false;
+    items.forEach((it) => {
+      if (it.id === 'library') {
+        if (it.kind !== 'library' || it.deleted) return;
+        let lib = null;
+        try { lib = JSON.parse(it.json); } catch (err) { return; }
+        if (first && hasLibraryEdits()) {
+          mergeLibrary(lib);
+          state.libAt = Date.now();
+          state.dirty.library = 1;
+        } else if (first || it.updatedAt > state.libAt) {
+          setLibrary(lib);
+          state.libAt = it.updatedAt;
+          delete state.dirty.library;
+        } else {
+          if (it.updatedAt < state.libAt) state.dirty.library = 1;
+          return;
+        }
+        changed = true;
+        return;
+      }
+      if (it.kind !== 'entry') return;
+      const i = state.log.findIndex((e) => e.id === it.id);
+      const mine = i >= 0 ? state.log[i].updatedAt : (state.gone[it.id] || 0);
+      if (it.updatedAt <= mine) {
+        if (it.updatedAt < mine) state.dirty[it.id] = 1;   // the account is behind: send ours again
+        return;
+      }
+      if (it.deleted) {
+        if (i >= 0) state.log.splice(i, 1);
+        state.gone[it.id] = it.updatedAt;
+      } else {
+        let raw = null;
+        try { raw = JSON.parse(it.json); } catch (err) { return; }
+        if (!raw || typeof raw.title !== 'string') return;
+        const e = cleanEntry(raw);
+        e.id = it.id;
+        e.updatedAt = it.updatedAt;
+        if (i >= 0) state.log[i] = e; else state.log.push(e);
+        delete state.gone[it.id];
+      }
+      delete state.dirty[it.id];
+      changed = true;
+    });
+    if (changed) {
+      sortLog(state.log);
+      invalidate();
+    }
+    return changed;
+  }
+
+  // A device that has just joined an account sends up whatever the account
+  // lacks, or holds an older version of.
+  function afterFirstLink(items) {
+    const theirs = {};
+    items.forEach((it) => { theirs[it.id] = it.updatedAt; });
+    state.log.forEach((e) => { if (!(theirs[e.id] >= e.updatedAt)) state.dirty[e.id] = 1; });
+    if (theirs.library == null && hasLibraryEdits()) {
+      state.libAt = state.libAt || Date.now();
+      state.dirty.library = 1;
+    }
+  }
+
+  function dirtyItems() {
+    const out = [];
+    Object.keys(state.dirty).forEach((id) => {
+      if (id === 'library') {
+        out.push({ id: id, kind: 'library', updatedAt: state.libAt, deleted: false, json: JSON.stringify(libraryPart()) });
+        return;
+      }
+      const e = state.log.find((x) => x.id === id);
+      if (e) out.push({ id: id, kind: 'entry', updatedAt: e.updatedAt, deleted: false, json: JSON.stringify(e) });
+      else if (state.gone[id]) out.push({ id: id, kind: 'entry', updatedAt: state.gone[id], deleted: true, json: '' });
+      else delete state.dirty[id];
+    });
+    return out;
+  }
+
+  // Sent items stop being dirty, unless they changed again while on their way.
+  function settle(sent) {
+    sent.forEach((it) => {
+      let now;
+      if (it.kind === 'library') {
+        now = state.libAt;
+      } else {
+        const e = state.log.find((x) => x.id === it.id);
+        now = e ? e.updatedAt : state.gone[it.id];
+      }
+      if (now === it.updatedAt) delete state.dirty[it.id];
+    });
+  }
+
+  function syncProblem(err) {
+    const text = ((err && err.code) || '') + ' ' + ((err && err.message) || '');
+    if (navigator.onLine === false || /unavailable|network|offline|fetch/i.test(text)) {
+      return 'Waiting for a connection. Your changes are safe on this device and will sync later.';
+    }
+    if (/permission-denied/.test(text)) return 'The sync service refused the request. If this is your site, check its database rules.';
+    if (/resource-exhausted/.test(text)) return 'The sync service has reached its limit for today. It will catch up tomorrow.';
+    return 'Could not sync just now. It will try again shortly.';
+  }
+
+  // One round: read what other devices changed, then send what this one did.
+  async function runSync() {
+    clearTimeout(sync.timer);
+    if (!sync.backend || !sync.user) return;
+    if (sync.busy) {
+      sync.again = true;
+      return;
+    }
+    const uid = sync.user.uid;
+    const stillHere = () => sync.user && sync.user.uid === uid;
+    let changed = false;
+    sync.busy = true;
+    paintSync();
+    try {
+      if (state.sync.uid && state.sync.uid !== uid) {
+        // This device holds another account's data. Start clean rather than
+        // mix two people's history.
+        const mode = state.mode;
+        state = blankState();
+        state.mode = mode;
+        invalidate();
+        changed = true;
+      }
+      const first = !state.sync.uid;
+      const got = await sync.backend.pull(uid, first ? 0 : Math.max(0, state.sync.since - PULL_OVERLAP));
+      if (!stillHere()) return;
+      changed = applyRemote(got.items, first) || changed;
+      if (first) {
+        state.sync.uid = uid;
+        afterFirstLink(got.items);
+      }
+      got.items.forEach((it) => { if (it.syncedAt > state.sync.since) state.sync.since = it.syncedAt; });
+      if (changed || first || got.items.length) save();
+
+      const out = dirtyItems();
+      if (out.length) {
+        await sync.backend.push(uid, out);
+        if (!stillHere()) return;
+        settle(out);
+        save();
+      }
+      sync.error = '';
+      sync.at = Date.now();
+    } catch (err) {
+      sync.error = syncProblem(err);
+      sync.timer = setTimeout(runSync, 60000);
+    } finally {
+      sync.busy = false;
+      if (changed) render(); else paintSync();
+      if (sync.again) {
+        sync.again = false;
+        queueSync(300);
+      }
+    }
+  }
+
+  function queueSync(delay) {
+    if (!sync.backend || !sync.user) return;
+    clearTimeout(sync.timer);
+    sync.timer = setTimeout(runSync, delay == null ? 1500 : delay);
+  }
+
+  // Looks for changes from other devices when the page comes back into
+  // view, and every few minutes while it stays open.
+  function syncIfStale(maxAge) {
+    if (sync.backend && sync.user && !sync.busy && Date.now() - sync.at >= maxAge) runSync();
+  }
+
+  function onUser(user) {
+    sync.ready = true;
+    sync.user = user;
+    sync.error = '';
+    sync.at = 0;
+    render();
+    if (user) runSync();
+  }
+
+  function startSync() {
+    const service = window.TOPIC_SYNC;
+    if (!service || typeof service.start !== 'function') return;
+    Promise.resolve()
+      .then(() => service.start())
+      .then((backend) => {
+        if (!backend) return;
+        sync.backend = backend;
+        render();
+        backend.onUser(onUser);
+      })
+      .catch(() => { /* no sync here; the site works without it */ });
+  }
+
+  function syncStatus() {
+    if (sync.busy) return 'Syncing…';
+    if (sync.error) return sync.error;
+    if (sync.at) return 'Last synced at ' + new Date(sync.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + '.';
+    return '';
+  }
+
+  // The account box on the History page.
+  function syncBoxHtml() {
+    if (!sync.backend) return '';
+    if (!sync.ready) return '<p class="soft">Checking whether you are signed in…</p>';
+    if (!sync.user) {
+      return '<p>' + (state.sync.uid
+          ? 'You have been signed out. Sign in again to carry on syncing.'
+          : 'Sign in with Google to keep your topics, history and notes in step on every device you use.') + '</p>' +
+        '<p class="soft">What you save is then stored online, where the person who runs this site can also see it.</p>' +
+        '<div class="link-row"><button type="button" class="btn primary small" id="sign-in" data-action="sign-in">Sign in with Google</button></div>';
+    }
+    return '<p>Signed in as <b>' + esc(sync.user.email || sync.user.name || 'your Google account') + '</b>. ' + esc(syncStatus()) + '</p>' +
+      '<div class="link-row">' +
+        '<button type="button" class="btn quiet small" id="sync-now" data-action="sync-now">Sync now</button>' +
+        '<button type="button" class="btn quiet small" id="sign-out" data-action="sign-out">Sign out</button>' +
+      '</div>';
+  }
+
+  // The one-line status under the plan on the Draw page.
+  function syncLineHtml() {
+    if (!sync.backend || !sync.ready) return '';
+    if (!sync.user) return 'Saved on this device only. <a href="#history" data-nav="history">Sign in to sync</a>';
+    if (sync.error) return esc(sync.error);
+    if (sync.busy || !sync.at) return 'Syncing…';
+    return 'In sync with ' + esc(sync.user.email || 'your account') + '.';
+  }
+
+  // Refreshes just the sync status, leaving the rest of the page alone.
+  function paintSync() {
+    const active = document.activeElement;
+    const focusId = active && active.id && active.closest('[data-sync-slot]') ? active.id : '';
+    document.querySelectorAll('[data-sync-slot]').forEach((el) => {
+      el.innerHTML = el.dataset.syncSlot === 'box' ? syncBoxHtml() : syncLineHtml();
+    });
+    if (focusId) {
+      const el = document.getElementById(focusId);
+      if (el) el.focus({ preventScroll: true });
+    }
   }
 
   /* ---------------------------------------------------------------- *
@@ -1016,6 +1390,7 @@
       if (!e) return;
       e.done = true;
       e.doneAt = Date.now();
+      touch(e);
       commit();
       announce(e.title + ' marked as done.');
     },
@@ -1025,6 +1400,7 @@
       if (!e) return;
       e.done = false;
       e.doneAt = 0;
+      touch(e);
       commit();
     },
 
@@ -1039,6 +1415,7 @@
     restart() {
       const now = Date.now();
       source().list.forEach((d) => { state.cycle[d.id] = now; });
+      touchLibrary();
       commit();
     },
 
@@ -1069,6 +1446,7 @@
       const id = 'd/' + uid();
       state.domains.push({ id: id, name: data.name.trim().slice(0, 40), hue: CUSTOM_HUES[state.domains.length % CUSTOM_HUES.length], topics: [] });
       invalidate();
+      touchLibrary();
       const added = addTopics(id, data.topics.split(/\r?\n/));
       state.libDomain = id;
       commit();
@@ -1089,6 +1467,7 @@
       if (!data) return;
       rec.name = data.name.trim().slice(0, 40);
       invalidate();
+      touchLibrary();
       commit();
     },
 
@@ -1108,6 +1487,7 @@
       if (state.domain === rec.id) state.domain = 'any';
       state.libDomain = '';
       invalidate();
+      touchLibrary();
       commit();
       toast('Deleted ' + rec.name + '.');
     },
@@ -1117,9 +1497,11 @@
       if (!d) return;
       const before = state.cycle[d.id];
       state.cycle[d.id] = Date.now();
+      touchLibrary();
       commit();
       toast('Every topic in ' + d.name + ' can come up again.', () => {
         if (before) state.cycle[d.id] = before; else delete state.cycle[d.id];
+        touchLibrary();
         commit();
       });
     },
@@ -1140,8 +1522,9 @@
         undo = () => { list.splice(Math.min(i, list.length), 0, gone); };
       }
       invalidate();
+      touchLibrary();
       commit();
-      toast('Removed ' + t.title + '.', () => { undo(); invalidate(); commit(); });
+      toast('Removed ' + t.title + '.', () => { undo(); invalidate(); touchLibrary(); commit(); });
     },
 
     'restore-removed'() {
@@ -1149,6 +1532,7 @@
       if (!d) return;
       Object.keys(state.removed).forEach((id) => { if (id.indexOf(d.id + '/') === 0) delete state.removed[id]; });
       invalidate();
+      touchLibrary();
       commit();
     },
 
@@ -1159,22 +1543,32 @@
       if (!e) return;
       e.done = !e.done;
       e.doneAt = e.done ? Date.now() : 0;
+      touch(e);
       commit();
     },
 
     'put-back'(arg) {
       const i = state.log.findIndex((x) => x.id === arg);
       if (i < 0) return;
-      const gone = state.log.splice(i, 1)[0];
+      const gone = dropEntry(i);
       commit();
       toast('Removed. ' + gone.title + ' can be drawn again.', () => {
-        state.log.splice(Math.min(i, state.log.length), 0, gone);
+        if (state.log.some((x) => x.id === gone.id)) return;   // drawn again in the meantime
+        delete state.gone[gone.id];
+        state.log.push(gone);
+        sortLog(state.log);
+        touch(gone);
         commit();
       });
     },
 
     async backup() {
-      const text = JSON.stringify(state);
+      // A backup holds the data, not which account this device syncs with.
+      const copy = Object.assign({}, state);
+      delete copy.sync;
+      delete copy.dirty;
+      delete copy.gone;
+      const text = JSON.stringify(copy);
       try {
         await navigator.clipboard.writeText(text);
         toast('Backup copied. Paste it somewhere safe.');
@@ -1193,7 +1587,9 @@
       let parsed = null;
       const data = await ask({
         title: 'Restore from backup',
-        body: 'Paste a backup you copied earlier. It replaces everything saved in this browser.',
+        body: state.sync.uid
+          ? 'Paste a backup you copied earlier. Its contents are merged into your account, as the newest version of each item.'
+          : 'Paste a backup you copied earlier. It replaces everything saved in this browser.',
         fields: '<label class="sr-only" for="dlg-restore">Backup text</label><textarea id="dlg-restore" name="text" rows="8" placeholder="Paste the backup here"></textarea>',
         ok: 'Restore',
         danger: true,
@@ -1204,24 +1600,99 @@
         }
       });
       if (!data || !parsed) return;
-      state = normalize(parsed);
+      const fresh = normalize(parsed);
+      if (!state.sync.uid) {
+        state = fresh;
+      } else {
+        const now = Date.now();
+        fresh.log.forEach((e) => {
+          state.log = state.log.filter((x) => x.id !== e.id);
+          state.log.push(e);
+          delete state.gone[e.id];
+          e.updatedAt = now;
+          state.dirty[e.id] = 1;
+        });
+        sortLog(state.log);
+        LIBRARY_FIELDS.forEach((k) => { state[k] = fresh[k]; });
+        touchLibrary();
+      }
       invalidate();
       commit();
-      toast('Backup restored.');
+      queueSync(200);
+      toast(state.sync.uid ? 'Backup merged into your account.' : 'Backup restored.');
     },
 
     async erase() {
       const ok = await ask({
         title: 'Erase everything?',
-        body: 'This clears your history, notes and the topics and domains you added. The built-in topics come back as they were.',
+        body: 'This clears your history, notes and the topics and domains you added. The built-in topics come back as they were.' +
+          (state.sync.uid ? ' It also clears them from your account, on every device.' : ''),
         ok: 'Erase everything',
         danger: true
       });
       if (!ok) return;
-      state = blankState();
+      if (!state.sync.uid) {
+        state = blankState();
+      } else {
+        // Stay signed in, and let the erasure travel to the other devices.
+        const now = Date.now();
+        state.log.forEach((e) => { state.gone[e.id] = now; state.dirty[e.id] = 1; });
+        state.log = [];
+        state.domains = [];
+        ['extra', 'removed', 'off', 'cycle'].forEach((k) => { state[k] = {}; });
+        state.domain = 'any';
+        state.libDomain = '';
+        touchLibrary();
+      }
       invalidate();
       commit();
       toast('Everything erased.');
+    },
+
+    /* Sync */
+
+    'sign-in'() {
+      if (!sync.backend) return;
+      sync.backend.signIn().catch((err) => {
+        const code = (err && err.code) || '';
+        if (/popup-closed|cancelled-popup/.test(code)) return;
+        if (/popup-blocked/.test(code)) toast('Your browser blocked the sign-in window. Allow pop-ups for this site and try again.');
+        else if (/unauthorized-domain/.test(code)) toast('Sign-in is not set up for this web address yet.');
+        else if (/network/.test(code)) toast('Could not reach Google. Check your connection and try again.');
+        else toast('Sign-in did not work. Try again.');
+      });
+    },
+
+    'sync-now'() {
+      runSync();
+    },
+
+    async 'sign-out'() {
+      if (!sync.backend || !sync.user) return;
+      await runSync();   // last chance to send what is waiting
+      const waiting = Object.keys(state.dirty).length;
+      const ok = await ask({
+        title: 'Sign out?',
+        body: 'Your topics, history and notes stay in your account and are removed from this device.' +
+          (waiting ? ' ' + plural(waiting, 'change has', 'changes have') + ' not synced yet and will be lost.' : ''),
+        ok: 'Sign out',
+        danger: waiting > 0
+      });
+      if (!ok || !sync.user) return;
+      try {
+        await sync.backend.signOut();
+      } catch (err) {
+        toast('Could not sign out. Try again.');
+        return;
+      }
+      sync.user = null;
+      clearTimeout(sync.timer);
+      const mode = state.mode;
+      state = blankState();
+      state.mode = mode;
+      invalidate();
+      commit();
+      toast('Signed out.');
     }
   };
 
@@ -1248,12 +1719,14 @@
       if (!e) return;
       e.steps[Number(t.dataset.step)] = t.checked;
       t.closest('.step').classList.toggle('is-done', t.checked);
+      touch(e);
       save();
     } else if (t.id === 'use-domain') {
       const d = libDomain();
       if (!d) return;
       if (t.checked) delete state.off[d.id]; else state.off[d.id] = 1;
       if (state.off[state.domain]) state.domain = 'any';
+      touchLibrary();
       commit();
     }
   });
@@ -1266,7 +1739,8 @@
     const e = host && state.log.find((x) => x.id === host.dataset.entry);
     if (!e) return;
     e.notes = t.value;
-    dirty = true;
+    unsaved = true;
+    touch(e, 2500);   // wait for a pause in the typing before sending
     clearTimeout(notesTimer);
     notesTimer = setTimeout(save, 400);
   });
@@ -1305,25 +1779,33 @@
   });
 
   // Unsaved keystrokes go to storage before the page is hidden or closed.
-  window.addEventListener('pagehide', () => { if (dirty) save(); });
+  window.addEventListener('pagehide', () => { if (unsaved) save(); });
 
   // A new day brings a new sheet, even if the page was left open overnight.
   function checkDay() {
     if (dayKey(new Date()) !== shownDay) render();
   }
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) { if (dirty) save(); } else checkDay();
+    if (document.hidden) {
+      if (unsaved) save();
+    } else {
+      checkDay();
+      syncIfStale(20000);
+    }
   });
-  window.addEventListener('focus', checkDay);
+  window.addEventListener('focus', () => { checkDay(); syncIfStale(20000); });
+  window.addEventListener('online', () => syncIfStale(0));
   setInterval(checkDay, 60000);
+  setInterval(() => { if (!document.hidden) syncIfStale(170000); }, 180000);
 
   // Another tab changed the saved data: follow it.
   window.addEventListener('storage', (ev) => {
-    if (ev.key !== STORE_KEY || dirty) return;
+    if (ev.key !== STORE_KEY || unsaved) return;
     state = loadState();
     invalidate();
     render();
   });
 
   render();
+  startSync();
 })();
