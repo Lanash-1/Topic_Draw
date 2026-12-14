@@ -1,15 +1,23 @@
 rules_version = '2';
 
-// Topic Draw: each signed-in person can read and write their own items and
-// nothing else. Paste this into the Firebase console under
-// Firestore Database, Rules, then publish.
+// Topic Draw: sync is a paid feature that is not on sale yet, so only the
+// accounts listed in hasSync() can use it. Each of them can read and write
+// their own items and nothing else; every other account is refused.
+// Paste this into the Firebase console under Firestore Database, Rules, then publish.
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    match /users/{uid}/items/{itemId} {
-      allow read: if request.auth != null && request.auth.uid == uid;
+    // Accounts with sync, by Firebase user ID (Authentication, Users, User UID).
+    function hasSync() {
+      return request.auth != null && request.auth.uid in [
+        '1klh8hxHmahrSFl6M8jhtKkZm3w1'   // the owner
+      ];
+    }
 
-      allow create, update: if request.auth != null && request.auth.uid == uid
+    match /users/{uid}/items/{itemId} {
+      allow read: if hasSync() && request.auth.uid == uid;
+
+      allow create, update: if hasSync() && request.auth.uid == uid
         && request.resource.data.keys().hasOnly(['kind', 'updatedAt', 'deleted', 'json', 'syncedAt'])
         && request.resource.data.keys().hasAll(['kind', 'updatedAt', 'deleted', 'json', 'syncedAt'])
         && request.resource.data.kind in ['entry', 'library']
