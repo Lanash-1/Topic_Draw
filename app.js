@@ -1,8 +1,9 @@
 /*
  * Topic Draw
  *
- * Draws one random topic from a domain for today, for the weekend, or for
- * any time. Everything is stored in this browser's localStorage, so the site
+ * Draws one random topic from a domain, then lets you give it a day or a
+ * range of days to study it in. Everything is stored in this browser's
+ * localStorage, so the site
  * works with no server at all. Signing in is optional (see the Sync section
  * and sync-firebase.js) and keeps a copy in the visitor's own account.
  * The built-in library lives in topics.js.
@@ -19,18 +20,27 @@
   // The key keeps the app's first name on purpose: renaming it would orphan
   // everything people have already saved in their browsers.
   const STORE_KEY = 'topic-of-the-day:v1';
-  const VIEWS = ['draw', 'topics', 'history'];
+  const VIEWS = ['draw', 'topics', 'calendar', 'history', 'topic'];
   const CUSTOM_HUES = [30, 120, 275, 170, 320, 75, 210, 0];
 
   const WD = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
   const MON = ['January', 'February', 'March', 'April', 'May', 'June', 'July',
     'August', 'September', 'October', 'November', 'December'];
 
-  const SLOTS = {
-    day: { tab: 'Today', label: 'Day', draw: 'Draw today’s topic' },
-    weekend: { tab: 'Weekend', label: 'Weekend', draw: 'Draw the weekend topic' },
-    free: { tab: 'Any time', label: 'Any time', draw: 'Draw a topic' }
+  // Entries used to be drawn for a sheet: a day, a weekend, or any time. New
+  // ones are all 'free' and carry their own dates; the slot is kept so older
+  // entries keep their ids and can work out their dates (see cleanTimeline).
+  const SLOT_KEYS = ['day', 'weekend', 'free'];
+
+  // The steps of each study plan, so that a tick can follow its step when the
+  // dates change and the plan with them.
+  const PLAN_STEPS = {
+    short: ['outline', 'core', 'recall'],
+    day: ['outline', 'core', 'practice', 'recall'],
+    multi: ['outline', 'core', 'edge', 'build', 'teach', 'next']
   };
+  const PLAN_KINDS = Object.keys(PLAN_STEPS);
+  const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
   // Study prompts for domains that do not bring their own (the ones you create).
   const DEFAULT_PLAN = {
@@ -77,13 +87,12 @@
     return new Date(p[0], (p[1] || 1) - 1, p[2] || 1);
   }
 
-  // Saturday of this weekend, or of the coming one on a weekday.
-  function weekendStart(d) {
-    const wd = d.getDay();
-    if (wd === 6) return addDays(d, 0);
-    if (wd === 0) return addDays(d, -1);
-    return addDays(d, 6 - wd);
-  }
+  const todayKey = () => dayKey(new Date());
+  const addDaysKey = (k, n) => dayKey(addDays(fromKey(k), n));
+  const daysBetween = (a, b) => Math.round((utc(fromKey(b)) - utc(fromKey(a))) / 864e5);
+
+  // Days from start to end, counting both.
+  const daysIn = (a, b) => daysBetween(a, b) + 1;
 
   function dayOfYear(d) {
     return Math.round((utc(d) - Date.UTC(d.getFullYear(), 0, 0)) / 864e5);
@@ -95,32 +104,45 @@
     return Math.ceil(((t - Date.UTC(t.getUTCFullYear(), 0, 1)) / 864e5 + 1) / 7);
   }
 
-  // What the top of the sheet prints for each slot.
-  function sheetDate(mode, now) {
-    if (mode === 'free') {
-      return { weekday: 'No date', numeral: 'Any<br>time', month: '', meta: 'An extra sheet with no deadline', red: false };
-    }
-    if (mode === 'weekend') {
-      const sat = weekendStart(now);
-      const sun = addDays(sat, 1);
-      const away = Math.round((utc(sat) - utc(now)) / 864e5);
-      const when = away <= 0 ? 'this weekend' : away === 1 ? 'starts tomorrow' : 'starts in ' + away + ' days';
+  // What the top of the sheet prints: today while nothing has dates, then the
+  // topic's day or range of days.
+  function sheetDate(e, now) {
+    const today = dayKey(now);
+    if (!e || !assigned(e)) {
       return {
-        weekday: 'Sat + Sun',
-        numeral: sat.getDate() + '<span class="dash">–</span>' + sun.getDate(),
-        month: sat.getMonth() === sun.getMonth()
-          ? MON[sat.getMonth()]
-          : MON[sat.getMonth()].slice(0, 3) + ' / ' + MON[sun.getMonth()].slice(0, 3),
-        meta: sun.getFullYear() + ' · ' + when,
-        red: true
+        weekday: WD[now.getDay()],
+        numeral: String(now.getDate()),
+        month: MON[now.getMonth()],
+        meta: now.getFullYear() + ' · ' + (e ? 'no dates yet' : 'week ' + isoWeek(now) + ' · day ' + dayOfYear(now)),
+        red: now.getDay() === 0,
+        range: false
       };
     }
+    const a = fromKey(e.start);
+    const b = fromKey(e.end);
+    const late = isTimesUp(e, today);
+    const st = timelineStatus(e, today);
+    if (e.start === e.end) {
+      return {
+        weekday: WD[a.getDay()],
+        numeral: String(a.getDate()),
+        month: MON[a.getMonth()],
+        meta: a.getFullYear() + ' · ' + esc(st),
+        red: late || a.getDay() === 0,
+        range: false
+      };
+    }
+    const n = daysIn(e.start, e.end);
     return {
-      weekday: WD[now.getDay()],
-      numeral: String(now.getDate()),
-      month: MON[now.getMonth()],
-      meta: now.getFullYear() + ' · week ' + isoWeek(now) + ' · day ' + dayOfYear(now),
-      red: now.getDay() === 0
+      // Past a week the weekdays repeat, so it says how long instead.
+      weekday: n > 7 ? n + ' days' : WD[a.getDay()].slice(0, 3) + ' – ' + WD[b.getDay()].slice(0, 3),
+      numeral: a.getDate() + '<span class="dash">–</span>' + b.getDate(),
+      month: a.getMonth() === b.getMonth() && a.getFullYear() === b.getFullYear()
+        ? MON[a.getMonth()]
+        : MON[a.getMonth()].slice(0, 3) + ' / ' + MON[b.getMonth()].slice(0, 3),
+      meta: b.getFullYear() + ' · ' + n + ' days · ' + esc(st),
+      red: late,
+      range: true
     };
   }
 
@@ -131,7 +153,7 @@
   function blankState() {
     return {
       v: 1,
-      mode: 'day',      // which sheet is showing: day, weekend or free
+      mode: 'day',      // unused: kept so that older saves and backups still match
       domain: 'any',    // where the next draw pulls from
       libDomain: '',    // domain open on the Topics page
       domains: [],      // domains you created: { id, name, hue, topics: [{ id, t }] }
@@ -153,13 +175,41 @@
       .map((t) => ({ id: t.id, t: str(t.t.trim(), 80) }));
   }
 
+  // Entries from before timelines have no start: they get their dates from the
+  // sheet they were drawn for. This is worked out on reading and not sent back.
+  function cleanTimeline(e, slot, date, done, doneAt) {
+    if (typeof e.start === 'string') {
+      const day = (k) => (typeof e[k] === 'string' && DATE_RE.test(e[k]) ? dayKey(fromKey(e[k])) : '');
+      let a = day('start');
+      let b = day('end');
+      if (!a || !b) {
+        a = '';
+        b = '';
+      } else if (b < a) {
+        const t = a;
+        a = b;
+        b = t;
+      }
+      const plan = PLAN_KINDS.indexOf(e.plan) >= 0 ? e.plan : a ? planKindFor(daysIn(a, b)) : 'day';
+      return { start: a, end: b, plan: plan };
+    }
+    if (slot === 'day') return { start: date, end: date, plan: 'day' };
+    if (slot === 'weekend') return { start: date, end: addDaysKey(date, 1), plan: 'multi' };
+    if (!done) return { start: '', end: '', plan: 'short' };
+    const end = doneAt > 0 ? dayKey(new Date(doneAt)) : date;
+    return end < date ? { start: end, end: date, plan: 'short' } : { start: date, end: end, plan: 'short' };
+  }
+
   function cleanEntry(e) {
-    const slot = SLOTS[e.slot] ? e.slot : 'free';
-    const date = /^\d{4}-\d{2}-\d{2}$/.test(e.date) ? e.date : dayKey(new Date());
+    const slot = SLOT_KEYS.indexOf(e.slot) >= 0 ? e.slot : 'free';
+    const date = DATE_RE.test(e.date) ? e.date : dayKey(new Date());
     const drawnAt = num(e.drawnAt);
+    const done = !!e.done;
+    const doneAt = num(e.doneAt);
+    const tl = cleanTimeline(e, slot, date, done, doneAt);
     return {
-      // A day or a weekend has one entry, so its id is its date: two devices
-      // that each draw for the same day then agree on which entry it is.
+      // Entries drawn for a day or a weekend had one entry per sheet, so their
+      // id was their date. New entries are all 'free', with an id of their own.
       id: slot === 'free' ? (str(e.id).replace(/[^\w-]/g, '').replace(/^library$/, '') || uid()) : slot + '-' + date,
       slot: slot,
       date: date,
@@ -174,11 +224,15 @@
       createdAt: num(e.createdAt) || drawnAt,
       updatedAt: num(e.updatedAt) || Math.max(drawnAt, num(e.doneAt), 1),
       drawnAt: drawnAt,
-      done: !!e.done,
-      doneAt: num(e.doneAt),
+      done: done,
+      doneAt: doneAt,
       steps: Array.isArray(e.steps) ? e.steps.map(Boolean) : [],
       notes: str(e.notes, 20000),
-      skipped: Array.isArray(e.skipped) ? e.skipped.filter((x) => typeof x === 'string').slice(-40) : []
+      skipped: Array.isArray(e.skipped) ? e.skipped.filter((x) => typeof x === 'string').slice(-40) : [],
+      start: tl.start,     // yyyy-mm-dd, or '' until it is given dates
+      end: tl.end,
+      plan: tl.plan,       // day (4 steps), multi (6 steps over the days) or short (3 steps, older entries)
+      letGoAt: num(e.letGoAt)   // when it was let go and kept as not finished, or 0
     };
   }
 
@@ -188,7 +242,7 @@
   function normalize(raw, own) {
     const s = blankState();
     if (!raw || typeof raw !== 'object') return s;
-    if (SLOTS[raw.mode]) s.mode = raw.mode;
+    if (SLOT_KEYS.indexOf(raw.mode) >= 0) s.mode = raw.mode;
     if (typeof raw.domain === 'string') s.domain = raw.domain;
     if (typeof raw.libDomain === 'string') s.libDomain = raw.libDomain;
     if (Array.isArray(raw.domains)) {
@@ -248,7 +302,10 @@
   }
 
   let state = loadState();
-  let view = viewFromHash();
+  let view = 'draw';
+  let topicId = '';           // the entry open on the topic page
+  let lastTab = 'draw';       // the tab a topic page was opened from
+  route((location.hash || '').replace('#', ''));
   let fresh = false;          // true for the one render right after a draw
   let shownDay = dayKey(new Date());
 
@@ -359,18 +416,6 @@
     e.notes = '';
   }
 
-  function currentEntry(mode) {
-    const now = new Date();
-    if (mode === 'free') {
-      const e = state.log.find((x) => x.slot === 'free');
-      if (!e) return null;
-      if (!e.done) return e;
-      return dayKey(new Date(e.doneAt)) === dayKey(now) ? e : null;
-    }
-    const key = mode === 'weekend' ? dayKey(weekendStart(now)) : dayKey(now);
-    return state.log.find((x) => x.slot === mode && x.date === key) || null;
-  }
-
   function showDrawn(e) {
     fresh = true;
     commit();
@@ -378,17 +423,21 @@
     announce('Drawn: ' + e.title + ', ' + e.domainName + '.');
   }
 
-  function drawNew(mode) {
+  // A new topic comes with no dates: the sheet asks for them next.
+  function drawNew() {
+    if (openEntry()) return;
     const got = pick(source(), []);
     if (!got) { commit(); return; }   // the sheet explains why
-    const now = new Date();
-    const date = mode === 'weekend' ? dayKey(weekendStart(now)) : dayKey(now);
     const e = {
-      id: mode === 'free' ? uid() : mode + '-' + date,
-      slot: mode,
-      date: date,
+      id: uid(),
+      slot: 'free',
+      date: todayKey(),   // the day it was drawn, never changed
       createdAt: Date.now(),
-      skipped: []
+      skipped: [],
+      start: '',
+      end: '',
+      plan: 'day',
+      letGoAt: 0
     };
     setTopic(e, got);
     tearOff();
@@ -436,6 +485,193 @@
   }
 
   /* ---------------------------------------------------------------- *
+   * Timelines: a topic is drawn first, then given a day or a range of
+   * days. One topic is on the go at a time, the newest, until it is done
+   * or let go.
+   * ---------------------------------------------------------------- */
+
+  const assigned = (e) => !!(e.start && e.end);
+  const isLetGo = (e) => e.letGoAt > 0;
+  const isOpen = (e) => !e.done && !isLetGo(e);   // neither done nor let go
+  const entryDays = (e) => (assigned(e) ? daysIn(e.start, e.end) : 0);
+  const entryById = (id) => state.log.find((x) => x.id === id) || null;
+
+  function planKindFor(days) {
+    return days <= 1 ? 'day' : 'multi';
+  }
+
+  // Moves ticks from one plan to another by step; steps the new plan lacks are dropped.
+  function remapSteps(steps, from, to) {
+    if (from === to) return steps;
+    const ticked = {};
+    PLAN_STEPS[from].forEach((id, i) => { if (steps[i]) ticked[id] = true; });
+    const out = PLAN_STEPS[to].map((id) => !!ticked[id]);
+    return out.some(Boolean) ? out : [];
+  }
+
+  // The topic on the go: the newest one, unless it is done or let go.
+  function openEntry() {
+    const e = state.log[0];
+    return e && isOpen(e) ? e : null;
+  }
+
+  // What the Draw page shows: the topic on the go, or the newest one if it was finished today.
+  function currentEntry() {
+    const e = state.log[0];
+    if (!e) return null;
+    if (isOpen(e)) return e;
+    return e.done && dayKey(new Date(e.doneAt)) === todayKey() ? e : null;
+  }
+
+  // The end date has passed and the topic is still open.
+  function isTimesUp(e, today) {
+    return isOpen(e) && assigned(e) && e.end < today;
+  }
+
+  // Gives an entry its dates, or changes them. The plan follows the number of days.
+  function setTimeline(e, start, end) {
+    const a = start <= end ? start : end;
+    const b = start <= end ? end : start;
+    const kind = planKindFor(daysIn(a, b));
+    if (e.start === a && e.end === b && e.plan === kind) return;
+    e.steps = remapSteps(e.steps, e.plan, kind);
+    e.start = a;
+    e.end = b;
+    e.plan = kind;
+    touch(e);
+  }
+
+  // Quick ways to give a topic more time. They count from its end date, or
+  // from yesterday once that has passed, so that one more day reaches today.
+  function extendOptions(e, today) {
+    const yesterday = addDaysKey(today, -1);
+    const base = assigned(e) && e.end > yesterday ? e.end : yesterday;
+    return [['+1 day', 1], ['+3 days', 3], ['+1 week', 7]].map((o) => ({ label: o[0], end: addDaysKey(base, o[1]) }));
+  }
+
+  // Moves the end date and keeps the start, unless the new end comes before it.
+  function extendTo(e, end) {
+    const start = assigned(e) && e.start <= end ? e.start : end;
+    setTimeline(e, start, end);
+  }
+
+  // Finishing early brings the end back to today, so the calendar shows the
+  // days the topic was actually studied.
+  function setDone(e, done) {
+    e.done = done;
+    e.doneAt = done ? Date.now() : 0;
+    if (done) {
+      e.letGoAt = 0;
+      const today = todayKey();
+      if (assigned(e) && e.end > today) {
+        if (e.start > today) e.start = today;
+        e.end = today;
+      }
+    }
+    touch(e);
+  }
+
+  // "Let it go", keeping it in history as not finished.
+  function setLetGo(e, letGo) {
+    if (isLetGo(e) === letGo) return;
+    e.letGoAt = letGo ? Date.now() : 0;
+    touch(e);
+  }
+
+  /* Words */
+
+  // "Mon 15 Dec".
+  function shortDate(k) {
+    const d = fromKey(k);
+    return WD[d.getDay()].slice(0, 3) + ' ' + d.getDate() + ' ' + MON[d.getMonth()].slice(0, 3);
+  }
+
+  // "Mon 15 Dec", "15–18 Dec", "30 Nov – 2 Dec" or "29 Dec 2026 – 2 Jan 2027".
+  function rangeText(e) {
+    if (!assigned(e)) return '';
+    const a = fromKey(e.start);
+    const b = fromKey(e.end);
+    const m = (d) => MON[d.getMonth()].slice(0, 3);
+    if (e.start === e.end) return shortDate(e.start);
+    if (a.getFullYear() !== b.getFullYear()) return a.getDate() + ' ' + m(a) + ' ' + a.getFullYear() + ' – ' + b.getDate() + ' ' + m(b) + ' ' + b.getFullYear();
+    if (a.getMonth() === b.getMonth()) return a.getDate() + '–' + b.getDate() + ' ' + m(b);
+    return a.getDate() + ' ' + m(a) + ' – ' + b.getDate() + ' ' + m(b);
+  }
+
+  const inDays = (n) => (n === 1 ? 'tomorrow' : 'in ' + n + ' days');
+
+  // Where a topic stands against its dates: "ends in 2 days", "starts tomorrow", "time's up"...
+  function timelineStatus(e, today) {
+    if (e.done) return 'done';
+    if (isLetGo(e)) return 'not finished';
+    if (!assigned(e)) return 'no dates yet';
+    if (e.end < today) return 'time’s up';
+    if (today < e.start) return 'starts ' + inDays(daysBetween(today, e.start));
+    if (e.start === e.end) return 'today';
+    if (e.end === today) return 'ends today';
+    return 'ends ' + inDays(daysBetween(today, e.end));
+  }
+
+  // One line for lists and the topic page: "15–18 Dec · 4 days · ends in 2 days".
+  // Without `status`, just the dates, for where a tag already says how it stands.
+  function timelineText(e, today, status) {
+    if (!assigned(e)) return 'No dates yet';
+    const n = entryDays(e);
+    let head;
+    if (n === 1) head = e.start === today ? 'Today' : e.start === addDaysKey(today, 1) ? 'Tomorrow' : shortDate(e.start);
+    else head = rangeText(e) + ' · ' + n + ' days';
+    const st = timelineStatus(e, today);
+    return status === false || st === 'today' || (n === 1 && st === 'starts tomorrow') ? head : head + ' · ' + st;
+  }
+
+  // How a list labels an entry: Done, Open, Time's up (only the topic on the go) or Not finished.
+  function statusLabel(e, today, isCurrent) {
+    if (e.done) return 'Done';
+    if (isLetGo(e)) return 'Not finished';
+    if (!assigned(e)) return 'No dates yet';
+    if (e.end < today) return isCurrent ? 'Time’s up' : 'Not finished';
+    return 'Open';
+  }
+
+  function statusTag(e, today, isCurrent) {
+    return '<span class="tag' + (e.done ? ' good' : '') + '">' + statusLabel(e, today, isCurrent) + '</span>';
+  }
+
+  // "Mon 15 Dec" for one day, the range for more, or the day it was drawn while it has no dates.
+  function whenShort(e) {
+    return assigned(e) ? rangeText(e) : shortDate(e.date);
+  }
+
+  /* Calendar */
+
+  // The days an entry covers: its dates, or the day it was drawn while it has none.
+  function calendarSpan(e) {
+    return assigned(e) ? [e.start, e.end] : [e.date, e.date];
+  }
+
+  function entriesOn(k) {
+    return state.log.filter((e) => {
+      const sp = calendarSpan(e);
+      return sp[0] <= k && k <= sp[1];
+    });
+  }
+
+  // A month laid out in weeks from Monday: '' for the blanks around it.
+  function monthCells(y, m) {
+    const first = new Date(y, m, 1);
+    const lead = (first.getDay() + 6) % 7;
+    const count = new Date(y, m + 1, 0).getDate();
+    const cells = [];
+    for (let i = 0; i < lead; i++) cells.push('');
+    for (let d = 1; d <= count; d++) cells.push(dayKey(new Date(y, m, d)));
+    while (cells.length % 7) cells.push('');
+    return cells;
+  }
+
+  // Where the i-th of six steps falls in a plan of `days` days.
+  const spreadDay = (i, days) => Math.round(i * (days - 1) / 5);
+
+  /* ---------------------------------------------------------------- *
    * Study plan and links for a drawn topic
    * ---------------------------------------------------------------- */
 
@@ -446,21 +682,31 @@
       (e.keys.length ? ' Start with ' + listJoin(e.keys) + '.' : '');
     const recall = 'Close every tab and write a five-line summary from memory.';
 
-    if (e.slot === 'weekend') {
+    if (e.plan === 'multi') {
+      // Six steps over the days: two days split them three and three, more days spread them out.
+      const days = entryDays(e) || 2;
+      const first = assigned(e) ? fromKey(e.start) : null;
+      const dayLabel = (i) => {
+        const k = spreadDay(i, days);
+        if (!first) return 'Day ' + (k + 1);
+        const day = addDays(first, k);
+        return days <= 2 ? WD[day.getDay()] : shortDate(dayKey(day));
+      };
+      const weekend = days === 2 && first && first.getDay() === 6;
       return {
-        title: 'Plan for the weekend',
-        time: 'Two sessions of about two hours',
+        title: weekend ? 'Plan for the weekend' : days === 1 ? 'Plan for the day' : 'Plan for ' + days + ' days',
+        time: days === 1 ? 'Six steps, about four hours' : days === 2 ? 'Two sessions of about two hours' : 'Six sessions over ' + days + ' days',
         steps: [
-          { day: 'Saturday', h: 'Get the outline', m: '30 min', t: outline },
-          { day: 'Saturday', h: 'Understand the core', m: '60 min', t: p.core },
-          { day: 'Saturday', h: 'Find the edges', m: '30 min', t: p.edge },
-          { day: 'Sunday', h: 'Make something', m: '90 min', t: p.build },
-          { day: 'Sunday', h: 'Teach it', m: '20 min', t: 'Explain it to a friend, or write the explanation you wish you had found on Saturday.' },
-          { day: 'Sunday', h: 'Note what comes next', m: '10 min', t: 'Write down three related topics you ran into. Add the good ones to your topics.' }
-        ]
+          { h: 'Get the outline', m: '30 min', t: outline },
+          { h: 'Understand the core', m: '60 min', t: p.core },
+          { h: 'Find the edges', m: '30 min', t: p.edge },
+          { h: 'Make something', m: '90 min', t: p.build },
+          { h: 'Teach it', m: '20 min', t: 'Explain it to a friend, or write the explanation you wish you had found ' + (weekend ? 'on Saturday.' : 'at the start.') },
+          { h: 'Note what comes next', m: '10 min', t: 'Write down three related topics you ran into. Add the good ones to your topics.' }
+        ].map((s, i) => Object.assign(s, { day: dayLabel(i) }))
       };
     }
-    if (e.slot === 'free') {
+    if (e.plan === 'short') {
       return {
         title: 'Plan for a short session',
         time: 'About 45 minutes',
@@ -472,7 +718,7 @@
       };
     }
     return {
-      title: 'Plan for today',
+      title: 'Plan for the day',
       time: 'About 90 minutes',
       steps: [
         { h: 'Get the outline', m: '15 min', t: outline },
@@ -483,12 +729,18 @@
     };
   }
 
+  // How long an entry gives you, in words.
+  function spanFor(e) {
+    if (e.plan === 'short') return 'the next hour';
+    const n = entryDays(e);
+    return n <= 1 ? 'a day' : n + ' days';
+  }
+
   function linksFor(e) {
     const d = domainById(e.domainId);
     const hint = d ? d.hint : e.domainName;
     const q = encodeURIComponent(e.title + ' ' + hint);
-    const span = e.slot === 'weekend' ? 'this weekend' : e.slot === 'day' ? 'today' : 'the next hour';
-    const prompt = 'I am spending ' + span + ' learning about "' + e.title + '" (' + e.domainName + '). ' +
+    const prompt = 'I am spending ' + spanFor(e) + ' learning about "' + e.title + '" (' + e.domainName + '). ' +
       'Give me a short overview, then the key ideas in the order I should learn them, and finish with five questions to test me.';
     return [
       ['Web search', 'https://www.google.com/search?q=' + q],
@@ -512,18 +764,6 @@
       '</button>';
   }
 
-  function segHtml(mode) {
-    return '<div class="seg" role="group" aria-label="When">' + Object.keys(SLOTS).map((m) => {
-      const e = currentEntry(m);
-      const mark = e ? (e.done ? 'done' : 'open') : '';
-      return '<button type="button" class="seg-btn" id="seg-' + m + '" data-action="mode" data-arg="' + m + '" aria-pressed="' + (m === mode) + '">' +
-        SLOTS[m].tab +
-        (mark ? '<span class="seg-mark" data-mark="' + mark + '" aria-hidden="true"></span>' +
-          '<span class="sr-only">' + (mark === 'done' ? ', done' : ', topic drawn') + '</span>' : '') +
-        '</button>';
-    }).join('') + '</div>';
-  }
-
   function drawChips(src) {
     const sel = src.one ? src.one.id : 'any';
     let h = '<div class="chips-wrap"><span class="chips-label" id="from-label">Draw from</span>' +
@@ -536,33 +776,52 @@
     return h + '</div></div>';
   }
 
-  function topicBody(e, mode) {
+  const btn = (label, action, cls, id, arg) =>
+    '<button type="button" class="btn' + (cls ? ' ' + cls : '') + '"' + (id ? ' id="' + id + '"' : '') +
+    ' data-action="' + action + '"' + (arg ? ' data-arg="' + esc(arg) + '"' : '') + '>' + label + '</button>';
+
+  function topicHead(e) {
     const where = esc(e.domainName) + (e.group ? ' · ' + esc(e.group) : '');
-    let actions;
-    if (!e.done) {
-      actions = '<button type="button" class="btn primary" id="act-a" data-action="done">Mark as done</button>' +
-        '<button type="button" class="btn" id="act-b" data-action="reroll">Draw another</button>';
-    } else if (mode === 'free') {
-      actions = '<button type="button" class="btn primary" id="act-a" data-action="draw">Draw another</button>' +
-        '<button type="button" class="btn quiet" id="act-b" data-action="undone">Not done yet</button>';
-    } else {
-      actions = '<button type="button" class="btn" id="act-a" data-action="extra">Draw an extra topic</button>' +
-        '<button type="button" class="btn quiet" id="act-b" data-action="undone">Not done yet</button>';
-    }
     return '<p class="eyebrow" style="--hue:' + num(e.hue) + '"><span class="dot" aria-hidden="true"></span>' + where + '</p>' +
       '<h1 class="topic">' + esc(e.title) + '</h1>' +
       (e.desc ? '<p class="lede">' + esc(e.desc) + '.</p>' : '') +
-      (e.keys.length ? '<ul class="keys" aria-label="Key ideas">' + e.keys.map((k) => '<li>' + esc(k) + '</li>').join('') + '</ul>' : '') +
-      '<div class="sheet-actions">' + actions + '</div>';
+      (e.keys.length ? '<ul class="keys" aria-label="Key ideas">' + e.keys.map((k) => '<li>' + esc(k) + '</li>').join('') + '</ul>' : '');
   }
 
-  function readyBody(src, mode) {
+  // The sheet's buttons follow the topic: no dates yet, on the go, time's up, or done today.
+  function topicBody(e, timesUp) {
+    let actions;
+    if (e.done) {
+      actions = btn('Draw the next topic', 'draw', 'primary', 'act-a') +
+        btn('Not done yet', 'undone', 'quiet', 'act-b');
+    } else if (!assigned(e)) {
+      actions = '<p class="sheet-ask" id="ask-when">When will you study this?</p>' +
+        '<div class="sheet-row" role="group" aria-labelledby="ask-when">' +
+          btn('Today', 'study-today', 'primary', 'act-a') + btn('Pick dates', 'pick-dates', '', 'act-b') +
+        '</div>' +
+        '<div class="sheet-more">' + btn('Swap topic', 'reroll', 'quiet small', 'act-c') + '</div>';
+    } else if (timesUp) {
+      actions = '<p class="sheet-late" role="status">Time’s up. It was due by ' + shortDate(e.end) + '.</p>' +
+        '<div class="sheet-row">' + btn('More time', 'extend', 'primary', 'act-a') + btn('Mark as done', 'done', '', 'act-b') + '</div>' +
+        '<div class="sheet-more">' + btn('Let it go', 'let-go', 'quiet small', 'act-c') + '</div>';
+    } else {
+      actions = '<div class="sheet-row">' + btn('Mark as done', 'done', 'primary', 'act-a') + btn('Swap topic', 'reroll', '', 'act-b') + '</div>' +
+        '<div class="sheet-more">' +
+          btn('More time', 'extend', 'quiet small', 'act-c') +
+          btn('Change dates', 'pick-dates', 'quiet small', 'act-d') +
+          btn('Let it go', 'let-go', 'quiet small', 'act-e') +
+        '</div>';
+    }
+    return topicHead(e) + '<div class="sheet-actions">' + actions + '</div>';
+  }
+
+  function readyBody(src) {
     const from = src.one ? '<b>' + esc(src.one.name) + '</b>' : 'your ' + plural(src.list.length, 'domain', 'domains');
     const count = src.left === 1 ? 'The last topic' : 'One of ' + src.left + ' topics';
     return '<p class="eyebrow"' + (src.one ? ' style="--hue:' + num(src.one.hue) + '"><span class="dot" aria-hidden="true"></span>' : '>') + 'Nothing drawn yet</p>' +
       '<h1 class="topic ghost">What will it be?</h1>' +
       '<p class="lede">' + count + ' from ' + from + '.</p>' +
-      '<div class="sheet-actions"><button type="button" class="btn primary big" id="act-a" data-action="draw">' + SLOTS[mode].draw + '</button></div>';
+      '<div class="sheet-actions"><button type="button" class="btn primary big" id="act-a" data-action="draw">Draw a topic</button></div>';
   }
 
   function allDrawnBody(src) {
@@ -583,14 +842,14 @@
       '<div class="sheet-actions"><button type="button" class="btn primary" data-action="open-topics" data-arg="' + esc(src.one ? src.one.id : '') + '">Go to Topics</button></div>';
   }
 
-  function padHtml(mode, now, e, src) {
-    const dt = sheetDate(mode, now);
+  function padHtml(now, e, src) {
+    const dt = sheetDate(e, now);
     const st = e ? (e.done ? 'done' : 'open') : 'empty';
     let body;
-    if (e) body = topicBody(e, mode);
+    if (e) body = topicBody(e, isTimesUp(e, dayKey(now)));
     else if (!src.total) body = noTopicsBody(src);
     else if (!src.left) body = allDrawnBody(src);
-    else body = readyBody(src, mode);
+    else body = readyBody(src);
 
     let note = '';
     if (src.total) {
@@ -600,7 +859,7 @@
 
     return '<div class="pad" data-stack="' + Math.min(2, src.left) + '">' +
       '<div class="board"><i class="hole"></i><span>' + APP_NAME + '</span><i class="hole"></i></div>' +
-      '<article class="sheet' + (fresh ? ' fresh' : '') + '" id="sheet" data-slot="' + mode + '" data-state="' + st + '" data-red="' + dt.red + '">' +
+      '<article class="sheet' + (fresh ? ' fresh' : '') + '" id="sheet" data-range="' + dt.range + '" data-state="' + st + '" data-red="' + dt.red + '">' +
         '<div class="sheet-date">' +
           '<p class="weekday">' + dt.weekday + '</p>' +
           '<p class="numeral">' + dt.numeral + '</p>' +
@@ -652,11 +911,6 @@
       '</div>';
   }
 
-  function whenShort(e) {
-    const d = fromKey(e.date);
-    return WD[d.getDay()].slice(0, 3) + ' ' + d.getDate() + ' ' + MON[d.getMonth()].slice(0, 3);
-  }
-
   function idleHtml() {
     if (!state.log.length) {
       return '<section class="block">' +
@@ -668,10 +922,12 @@
         '</ol>' +
         '</section>';
     }
-    const rows = state.log.slice(0, 4).map((e) =>
-      '<li style="--hue:' + num(e.hue) + '"><span class="dot" aria-hidden="true"></span>' +
+    const today = todayKey();
+    const rows = state.log.slice(0, 4).map((e, i) =>
+      '<li style="--hue:' + num(e.hue) + '"><a href="#topic/' + esc(e.id) + '" data-nav="topic/' + esc(e.id) + '">' +
+      '<span class="dot" aria-hidden="true"></span>' +
       '<span class="recent-title">' + esc(e.title) + '</span>' +
-      '<span class="soft">' + whenShort(e) + ' · ' + (e.done ? 'done' : 'open') + '</span></li>'
+      '<span class="soft">' + whenShort(e) + ' · ' + statusLabel(e, today, i === 0).toLowerCase() + '</span></a></li>'
     ).join('');
     return '<section class="block">' +
       '<div class="block-head"><h2>Recently drawn</h2><a class="soft" href="#history" data-nav="history">All history</a></div>' +
@@ -680,14 +936,14 @@
   }
 
   function viewDraw() {
-    const mode = state.mode;
-    const e = currentEntry(mode);
+    const e = currentEntry();
     const src = source();
     setTint(e ? e.hue : src.one ? src.one.hue : null);
     return '<div class="draw">' +
-      segHtml(mode) + drawChips(src) +
-      '<div class="pad-col">' + padHtml(mode, new Date(), e, src) + '</div>' +
-      '<div class="desk">' + (e ? deskHtml(e) : idleHtml()) +
+      drawChips(src) +
+      '<div class="pad-col">' + padHtml(new Date(), e, src) + '</div>' +
+      // The plan and notes wait until the topic has its dates.
+      '<div class="desk">' + (e && assigned(e) ? deskHtml(e) : idleHtml()) +
         '<p class="sync-line soft" data-sync-slot="line">' + syncLineHtml() + '</p></div>' +
       '</div>';
   }
@@ -789,7 +1045,14 @@
 
   function viewHistory() {
     setTint(null);
-    const log = state.log.slice().sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.drawnAt - a.drawnAt));
+    const today = todayKey();
+    const cur = currentEntry();
+    // Newest first by the day each topic starts (or was drawn, while it has no dates).
+    const log = state.log.slice().sort((a, b) => {
+      const x = calendarSpan(a)[0];
+      const y = calendarSpan(b)[0];
+      return x < y ? 1 : x > y ? -1 : b.drawnAt - a.drawnAt;
+    });
     const doneCount = log.filter((e) => e.done).length;
 
     let body = '';
@@ -799,25 +1062,30 @@
     } else {
       let lastMonth = '';
       log.forEach((e) => {
-        const d = fromKey(e.date);
+        const sp = calendarSpan(e);
+        const d = fromKey(sp[0]);
+        const b = fromKey(sp[1]);
         const month = MON[d.getMonth()] + ' ' + d.getFullYear();
         if (month !== lastMonth) {
           if (lastMonth) body += '</ul>';
           body += '<h2 class="month-head">' + month + '</h2><ul class="hlist">';
           lastMonth = month;
         }
-        const weekend = e.slot === 'weekend';
-        const dayText = weekend ? d.getDate() + '–' + addDays(d, 1).getDate() : String(d.getDate());
-        const wdText = weekend ? 'Sat–Sun' : WD[d.getDay()].slice(0, 3);
-        body += '<li class="hrow" data-slot="' + e.slot + '" style="--hue:' + num(e.hue) + '">' +
+        const range = sp[0] !== sp[1];
+        const n = daysIn(sp[0], sp[1]);
+        const dayText = range ? d.getDate() + '–' + b.getDate() : String(d.getDate());
+        // Past a week the weekdays repeat, so it says how long instead.
+        const wdText = n > 7 ? n + ' days' : range ? WD[d.getDay()].slice(0, 3) + '–' + WD[b.getDay()].slice(0, 3) : WD[d.getDay()].slice(0, 3);
+        const when = assigned(e) ? whenShort(e) + (n > 1 ? ' · ' + n + ' days' : '') : 'no dates yet';
+        body += '<li class="hrow" data-range="' + range + '" style="--hue:' + num(e.hue) + '">' +
           '<div class="hdate"><span class="hday">' + dayText + '</span><span class="hwd">' + wdText + '</span></div>' +
           '<div class="hmain">' +
-            '<p class="eyebrow"><span class="dot" aria-hidden="true"></span>' + esc(e.domainName) + ' · ' + SLOTS[e.slot].label + '</p>' +
-            '<h3>' + esc(e.title) + '</h3>' +
+            '<p class="eyebrow"><span class="dot" aria-hidden="true"></span>' + esc(e.domainName) + ' · ' + when + '</p>' +
+            '<h3><a href="#topic/' + esc(e.id) + '" data-nav="topic/' + esc(e.id) + '">' + esc(e.title) + '</a></h3>' +
             (e.notes.trim() ? '<p class="hnotes">' + esc(e.notes.trim()) + '</p>' : '') +
           '</div>' +
           '<div class="hact">' +
-            (e.done ? '<span class="tag good">Done</span>' : '<span class="tag">Open</span>') +
+            statusTag(e, today, !!cur && cur.id === e.id) +
             '<button type="button" class="btn quiet small" id="hd-' + esc(e.id) + '" data-action="toggle-done" data-arg="' + esc(e.id) + '">' + (e.done ? 'Not done' : 'Mark done') + '</button>' +
             '<button type="button" class="btn quiet small" data-action="put-back" data-arg="' + esc(e.id) + '" aria-label="Remove ' + esc(e.title) + ' from history">Remove</button>' +
           '</div>' +
@@ -834,7 +1102,7 @@
     return '<div class="page">' +
       '<div class="page-head"><h1>History</h1>' +
       '<p class="soft">' + (log.length
-        ? doneCount + ' done · ' + (log.length - doneCount) + ' open · ' + plural(log.length, 'topic', 'topics') + ' drawn'
+        ? doneCount + ' done · ' + (log.length - doneCount) + ' not done · ' + plural(log.length, 'topic', 'topics') + ' drawn'
         : 'What you have drawn and studied.') + '</p></div>' +
       body +
       '<section class="block data">' +
@@ -847,6 +1115,141 @@
           '<button type="button" class="btn quiet small danger" data-action="erase">Erase everything</button>' +
         '</div>' +
       '</section>' +
+      '</div>';
+  }
+
+  /* ---------------------------------------------------------------- *
+   * View: Calendar
+   * ---------------------------------------------------------------- */
+
+  let calMonth = '';   // yyyy-mm shown, or '' for this month
+  let calDay = '';     // the day picked, or '' for today
+
+  function viewCalendar() {
+    setTint(null);
+    const today = todayKey();
+    const ym = (calMonth || today.slice(0, 7)).split('-').map(Number);
+    const y = ym[0];
+    const m = ym[1] - 1;
+    const first = dayKey(new Date(y, m, 1));
+    const last = dayKey(new Date(y, m + 1, 0));
+    const sel = calDay && calDay >= first && calDay <= last ? calDay : first <= today && today <= last ? today : first;
+    const cur = currentEntry();
+    const isCur = (e) => !!cur && cur.id === e.id;
+
+    const inMonth = state.log.filter((e) => {
+      const sp = calendarSpan(e);
+      return sp[0] <= last && sp[1] >= first;
+    });
+    const doneN = inMonth.filter((e) => e.done).length;
+    const summary = inMonth.length
+      ? plural(inMonth.length, 'topic', 'topics') + ' · ' + doneN + ' done in ' + MON[m]
+      : 'Nothing in ' + MON[m] + '.';
+
+    let grid = ['M', 'T', 'W', 'T', 'F', 'S', 'S'].map((w) => '<span class="cal-wd" aria-hidden="true">' + w + '</span>').join('');
+    monthCells(y, m).forEach((k) => {
+      if (!k) { grid += '<span class="cal-blank"></span>'; return; }
+      const d = fromKey(k);
+      const on = entriesOn(k);
+      const label = WD[d.getDay()] + ' ' + d.getDate() + (k === today ? ', today' : '') + (on.length ? ', ' + plural(on.length, 'topic', 'topics') : '');
+      const dots = on.slice(0, 3).map((e) =>
+        '<span class="dot' + (e.done ? '' : ' ring') + '" style="--hue:' + num(e.hue) + '"></span>').join('') +
+        (on.length > 3 ? '<span class="cal-more">+' + (on.length - 3) + '</span>' : '');
+      grid += '<button type="button" class="cal-day" id="cal-' + k + '" data-action="cal-day" data-arg="' + k + '"' +
+        ' aria-pressed="' + (k === sel) + '" aria-label="' + label + '"' +
+        (k === today ? ' data-today="true"' : '') + (on.length ? ' data-busy="true"' : '') + '>' +
+        '<span class="cal-n" aria-hidden="true">' + d.getDate() + '</span>' +
+        '<span class="cal-dots" aria-hidden="true">' + dots + '</span></button>';
+    });
+
+    const onDay = entriesOn(sel);
+    const sd = fromKey(sel);
+    let list;
+    if (!onDay.length) {
+      list = '<p class="empty">' + (sel === today ? 'Nothing planned for today.' : 'Nothing on this day.') + '</p>';
+    } else {
+      list = '<ul class="hlist day-list">' + onDay.map((e) =>
+        '<li><a class="day-row" href="#topic/' + esc(e.id) + '" data-nav="topic/' + esc(e.id) + '" style="--hue:' + num(e.hue) + '">' +
+          '<span class="dot" aria-hidden="true"></span>' +
+          '<span class="day-main"><span class="day-title">' + esc(e.title) + '</span>' +
+          '<span class="soft">' + esc(e.domainName) + ' · ' + whenShort(e) + '</span></span>' +
+          statusTag(e, today, isCur(e)) +
+        '</a></li>').join('') + '</ul>';
+    }
+
+    const away = calMonth && calMonth !== today.slice(0, 7);
+    return '<div class="page cal-page">' +
+      '<div class="page-head"><div class="head-row"><h1>Calendar</h1>' +
+        (away || sel !== today ? '<button type="button" class="btn small" id="cal-today" data-action="cal-today">Today</button>' : '') +
+      '</div><p class="soft">' + summary + '</p></div>' +
+      '<div class="cal-cols">' +
+        '<section class="panel cal-panel">' +
+          '<div class="cal-head">' +
+            '<button type="button" class="btn quiet small" id="cal-prev" data-action="cal-month" data-arg="-1" aria-label="Previous month">‹</button>' +
+            '<h2 id="cal-title">' + MON[m] + ' ' + y + '</h2>' +
+            '<button type="button" class="btn quiet small" id="cal-next" data-action="cal-month" data-arg="1" aria-label="Next month">›</button>' +
+          '</div>' +
+          '<div class="cal-grid" role="group" aria-labelledby="cal-title">' + grid + '</div>' +
+        '</section>' +
+        '<section class="cal-list" aria-labelledby="cal-day-head">' +
+          '<h2 class="month-head" id="cal-day-head">' + WD[sd.getDay()] + ' ' + sd.getDate() + ' ' + MON[sd.getMonth()] + '</h2>' +
+          list +
+        '</section>' +
+      '</div>' +
+      '</div>';
+  }
+
+  /* ---------------------------------------------------------------- *
+   * View: one topic, from the calendar, history or the Draw page
+   * ---------------------------------------------------------------- */
+
+  const TAB_NAMES = { draw: 'Draw', topics: 'Topics', calendar: 'Calendar', history: 'History' };
+
+  function timelinePanel(e, today, isCurrent) {
+    const id = e.id;
+    let btns = e.done
+      ? btn('Not done', 'undone', 'quiet small', 'tl-done', id)
+      : btn('Mark as done', 'done', 'primary small', 'tl-done', id);
+    if (!assigned(e)) {
+      btns += btn('Today', 'study-today', 'small', 'tl-today', id) + btn('Pick dates', 'pick-dates', 'quiet small', 'tl-dates', id);
+    } else {
+      btns += btn(e.done ? 'Correct dates' : 'Change dates', 'pick-dates', 'quiet small', 'tl-dates', id);
+      if (!e.done) btns += btn('More time', 'extend', 'quiet small', 'tl-more', id);
+    }
+    if (isLetGo(e)) btns += btn('Pick it up again', 'pick-up', 'quiet small', 'tl-letgo', id);
+    else if (!e.done) btns += btn('Let it go', 'let-go', 'quiet small', 'tl-letgo', id);
+
+    const on = (t) => shortDate(dayKey(new Date(t)));
+    let meta = 'Drawn ' + on(e.drawnAt || e.createdAt);
+    if (e.done && e.doneAt) meta += ' · done ' + on(e.doneAt);
+    if (isLetGo(e)) meta += ' · let go ' + on(e.letGoAt);
+    const late = assigned(e) && e.done && e.doneAt && dayKey(new Date(e.doneAt)) > e.end;
+
+    return '<section class="block">' +
+      '<div class="block-head"><h2>Dates</h2></div>' +
+      '<div class="panel tl-panel">' +
+        '<p class="tl-line"><b>' + esc(timelineText(e, today, isOpen(e) && !isTimesUp(e, today))) + '</b>' + statusTag(e, today, isCurrent) + '</p>' +
+        '<p class="soft tl-meta">' + meta + '</p>' +
+        '<div class="link-row">' + btns + '</div>' +
+        (late ? '<p class="soft tl-meta">Finished after its end date. Correct the dates if you kept studying it.</p>' : '') +
+      '</div>' +
+      '</section>';
+  }
+
+  function viewTopic() {
+    const e = entryById(topicId);
+    const back = '<p class="back-row"><a class="back" href="#' + lastTab + '" data-nav="back"><span aria-hidden="true">‹ </span>' + TAB_NAMES[lastTab] + '</a></p>';
+    if (!e) {
+      setTint(null);
+      return '<div class="page topic-page">' + back +
+        '<section class="panel"><p class="empty">This topic is no longer in your history.</p></section></div>';
+    }
+    setTint(e.hue);
+    const cur = currentEntry();
+    return '<div class="page topic-page">' + back +
+      '<header class="topic-head">' + topicHead(e) + '</header>' +
+      timelinePanel(e, todayKey(), !!cur && cur.id === e.id) +
+      deskHtml(e) +
       '</div>';
   }
 
@@ -870,10 +1273,13 @@
     app.querySelectorAll('.chips[id]').forEach((el) => { scrolls[el.id] = el.scrollLeft; });
 
     shownDay = dayKey(new Date());
-    app.innerHTML = view === 'topics' ? viewTopics() : view === 'history' ? viewHistory() : viewDraw();
+    app.innerHTML = view === 'topics' ? viewTopics() : view === 'history' ? viewHistory()
+      : view === 'calendar' ? viewCalendar() : view === 'topic' ? viewTopic() : viewDraw();
     document.body.setAttribute('data-view', view);
+    // A topic page keeps the tab it was opened from lit.
+    const tab = view === 'topic' ? lastTab : view;
     document.querySelectorAll('.nav a').forEach((a) => {
-      if (a.dataset.nav === view) a.setAttribute('aria-current', 'page');
+      if (a.dataset.nav === tab) a.setAttribute('aria-current', view === 'topic' ? 'true' : 'page');
       else a.removeAttribute('aria-current');
     });
 
@@ -895,16 +1301,27 @@
     render();
   }
 
-  function viewFromHash() {
-    const h = (location.hash || '').replace('#', '');
-    return VIEWS.indexOf(h) >= 0 ? h : 'draw';
+  // '#calendar', '#topic/<id>' and so on. 'back' leaves a topic page for the tab it came from.
+  function route(target) {
+    if (target === 'back') target = lastTab;
+    const m = /^topic\/([\w-]+)$/.exec(target);
+    if (m) {
+      if (view !== 'topic') lastTab = view;
+      view = 'topic';
+      topicId = m[1];
+      return;
+    }
+    view = VIEWS.indexOf(target) >= 0 && target !== 'topic' ? target : 'draw';
+    lastTab = view;
   }
 
-  function go(v) {
-    view = VIEWS.indexOf(v) >= 0 ? v : 'draw';
+  const hashFor = () => (view === 'topic' ? 'topic/' + topicId : view);
+
+  function go(target) {
+    route(target);
     render();
     window.scrollTo(0, 0);
-    try { if (location.hash !== '#' + view) location.hash = view; } catch (err) { /* hash not available */ }
+    try { if (location.hash !== '#' + hashFor()) location.hash = hashFor(); } catch (err) { /* hash not available */ }
   }
 
   /* ---------------------------------------------------------------- *
@@ -969,15 +1386,59 @@
       const cancel = $('[data-dlg-cancel]', dlg);
       if (cancel) cancel.onclick = () => finish(null);
       dlg.onclose = () => { if (!dlg.open) finish(null); };
-      dlg.onclick = (ev) => { if (ev.target === dlg) finish(null); };
+      dlg.onclick = (ev) => {
+        if (ev.target === dlg) { finish(null); return; }
+        // A button with data-pick answers the dialog by itself.
+        const pickBtn = ev.target.closest('[data-pick]');
+        if (pickBtn) finish({ pick: pickBtn.dataset.pick });
+      };
       if (typeof dlg.showModal === 'function') dlg.showModal();
       else dlg.setAttribute('open', '');
-      const first = $('input, textarea', dlg);
+      const first = $(o.focus || 'input, textarea', dlg);
       if (first) {
         first.focus();
-        if (first.select) first.select();
+        if (first.select && /^(text|textarea)$/.test(first.type)) first.select();
       }
     });
+  }
+
+  // One radio choice with a line of explanation.
+  function choice(name, value, on, title, text) {
+    return '<label class="choice"><input type="radio" name="' + name + '" value="' + value + '"' + (on ? ' checked' : '') + '>' +
+      '<span><b>' + title + '</b><span class="choice-t">' + text + '</span></span></label>';
+  }
+
+  // Resolves with { start, end }, or null. One day leaves both the same.
+  function askDates(e) {
+    const today = todayKey();
+    return ask({
+      title: 'When will you study this?',
+      body: esc(e.title),
+      fields: '<div class="dlg-dates">' +
+          '<span><label for="dlg-start">From</label><input type="date" id="dlg-start" name="start" value="' + (e.start || today) + '"></span>' +
+          '<span><label for="dlg-end">To</label><input type="date" id="dlg-end" name="end" value="' + (e.end || e.start || today) + '"></span>' +
+        '</div>' +
+        '<p class="dlg-hint">One day gets a 90-minute plan. Two days or more get six steps spread over the days.</p>',
+      ok: 'Set dates',
+      validate: (d) => (!DATE_RE.test(d.start) ? 'Pick the first day.' : d.end && !DATE_RE.test(d.end) ? 'Pick the last day, or clear it.' : '')
+    }).then((d) => d && { start: d.start, end: d.end || d.start });
+  }
+
+  // Resolves with the new end date, or null.
+  function askExtend(e) {
+    const opts = extendOptions(e, todayKey());
+    return ask({
+      title: 'More time',
+      body: assigned(e) ? 'Now until ' + shortDate(e.end) + '.' : '',
+      fields: '<div class="dlg-picks">' + opts.map((o) =>
+          '<button type="button" class="btn" data-pick="' + o.end + '">' + o.label + ' · until ' + shortDate(o.end) + '</button>').join('') +
+        '</div>' +
+        '<label for="dlg-end">Or pick the last day</label>' +
+        '<input type="date" id="dlg-end" name="end" value="' + opts[0].end + '"' + (assigned(e) ? ' min="' + e.start + '"' : '') + '>',
+      ok: 'Set last day',
+      focus: '[data-pick]',
+      validate: (d) => (DATE_RE.test(d.end) ? '' : 'Pick the last day.')
+    }).then((d) => d && (d.pick || d.end));
   }
 
   /* ---------------------------------------------------------------- *
@@ -1064,6 +1525,16 @@
       queueSync();
     }
     return gone;
+  }
+
+  // The Undo of dropEntry, unless the same entry came back in the meantime.
+  function undrop(gone) {
+    if (state.log.some((x) => x.id === gone.id)) return;
+    delete state.gone[gone.id];
+    state.log.push(gone);
+    sortLog(state.log);
+    touch(gone);
+    commit();
   }
 
   function libraryPart() {
@@ -1226,9 +1697,7 @@
       if (state.sync.uid && state.sync.uid !== uid) {
         // This device holds another account's data. Start clean rather than
         // mix two people's history.
-        const mode = state.mode;
         state = blankState();
-        state.mode = mode;
         invalidate();
         changed = true;
       }
@@ -1352,64 +1821,132 @@
    * ---------------------------------------------------------------- */
 
   const actions = {
-    mode(arg) {
-      if (!SLOTS[arg] || state.mode === arg) return;
-      state.mode = arg;
-      commit();
-    },
-
     domain(arg) {
       state.domain = arg;
       commit();
     },
 
     draw() {
-      const e = currentEntry(state.mode);
-      if (e && !e.done) { actions.reroll(); return; }
-      if (e && state.mode !== 'free') return;
-      drawNew(state.mode);
+      if (openEntry()) return;   // one topic at a time
+      drawNew();
     },
 
     async reroll() {
-      const e = currentEntry(state.mode);
-      if (!e || e.done) return;
+      const e = openEntry();
+      if (!e) return;
       if (e.notes.trim() || e.steps.some(Boolean)) {
         const ok = await ask({
           title: 'Swap this topic?',
-          body: 'Your ticks and notes for “' + esc(e.title) + '” will be cleared.',
+          body: 'Your ticks and notes for “' + esc(e.title) + '” will be cleared. Its dates stay.',
           ok: 'Swap topic',
           cancel: 'Keep it'
         });
-        if (!ok) return;
+        if (!ok || openEntry() !== e) return;
       }
       reroll(e);
     },
 
-    done() {
-      const e = currentEntry(state.mode);
-      if (!e) return;
-      e.done = true;
-      e.doneAt = Date.now();
-      touch(e);
+    // These act on the topic named in data-arg (on a topic page), or on the Draw page's.
+    done(arg) {
+      const e = arg ? entryById(arg) : currentEntry();
+      if (!e || e.done) return;
+      setDone(e, true);
       commit();
       announce(e.title + ' marked as done.');
     },
 
-    undone() {
-      const e = currentEntry(state.mode);
-      if (!e) return;
-      e.done = false;
-      e.doneAt = 0;
-      touch(e);
+    undone(arg) {
+      const e = arg ? entryById(arg) : currentEntry();
+      if (!e || !e.done) return;
+      setDone(e, false);
       commit();
     },
 
-    // From a finished day or weekend sheet: carry on with an undated one.
-    extra() {
-      state.mode = 'free';
-      const e = currentEntry('free');
-      if (e && !e.done) { commit(); return; }
-      drawNew('free');
+    'study-today'(arg) {
+      const e = arg ? entryById(arg) : currentEntry();
+      if (!e) return;
+      setTimeline(e, todayKey(), todayKey());
+      commit();
+    },
+
+    async 'pick-dates'(arg) {
+      const e = arg ? entryById(arg) : currentEntry();
+      if (!e) return;
+      const got = await askDates(e);
+      const now = got && entryById(e.id);
+      if (!now) return;
+      setTimeline(now, got.start, got.end);
+      commit();
+    },
+
+    async extend(arg) {
+      const e = arg ? entryById(arg) : currentEntry();
+      if (!e || e.done) return;
+      const end = await askExtend(e);
+      const now = end && entryById(e.id);
+      if (!now) return;
+      extendTo(now, end);
+      commit();
+      toast('Dates now ' + rangeText(now) + '.');
+    },
+
+    async 'let-go'(arg) {
+      const e = arg ? entryById(arg) : currentEntry();
+      if (!e || !isOpen(e)) return;
+      const data = await ask({
+        title: 'Let it go?',
+        fields: choice('letgo', 'keep', true, 'Keep as not finished',
+            esc(e.title) + ' stays in your history and calendar. It will not be drawn again until you start ' + esc(e.domainName) + ' over.') +
+          choice('letgo', 'back', false, 'Put it back', 'It leaves your history, notes included, and can be drawn again.'),
+        ok: 'Let it go'
+      });
+      const now = data && entryById(e.id);
+      if (!now) return;
+      if (data.letgo === 'back') {
+        const gone = dropEntry(state.log.indexOf(now));
+        save();
+        if (view === 'topic') go('back'); else render();
+        toast('Put back. ' + gone.title + ' can be drawn again.', () => undrop(gone));
+      } else {
+        setLetGo(now, true);
+        commit();
+        toast(now.title + ' kept as not finished.', () => {
+          const x = entryById(now.id);
+          if (!x) return;
+          setLetGo(x, false);
+          commit();
+        });
+      }
+    },
+
+    'pick-up'(arg) {
+      const e = entryById(arg);
+      if (!e) return;
+      setLetGo(e, false);
+      commit();
+    },
+
+    /* Calendar */
+
+    'cal-month'(arg) {
+      const today = todayKey();
+      const ym = (calMonth || today.slice(0, 7)).split('-').map(Number);
+      const first = dayKey(new Date(ym[0], ym[1] - 1 + (Number(arg) || 0), 1));
+      calMonth = first.slice(0, 7);
+      calDay = calMonth === today.slice(0, 7) ? today : first;
+      render();
+    },
+
+    'cal-day'(arg) {
+      if (!DATE_RE.test(arg)) return;
+      calDay = arg;
+      render();
+    },
+
+    'cal-today'() {
+      calMonth = '';
+      calDay = '';
+      render();
     },
 
     restart() {
@@ -1539,11 +2076,9 @@
     /* History page */
 
     'toggle-done'(arg) {
-      const e = state.log.find((x) => x.id === arg);
+      const e = entryById(arg);
       if (!e) return;
-      e.done = !e.done;
-      e.doneAt = e.done ? Date.now() : 0;
-      touch(e);
+      setDone(e, !e.done);
       commit();
     },
 
@@ -1552,14 +2087,7 @@
       if (i < 0) return;
       const gone = dropEntry(i);
       commit();
-      toast('Removed. ' + gone.title + ' can be drawn again.', () => {
-        if (state.log.some((x) => x.id === gone.id)) return;   // drawn again in the meantime
-        delete state.gone[gone.id];
-        state.log.push(gone);
-        sortLog(state.log);
-        touch(gone);
-        commit();
-      });
+      toast('Removed. ' + gone.title + ' can be drawn again.', () => undrop(gone));
     },
 
     async backup() {
@@ -1687,9 +2215,7 @@
       }
       sync.user = null;
       clearTimeout(sync.timer);
-      const mode = state.mode;
       state = blankState();
-      state.mode = mode;
       invalidate();
       commit();
       toast('Signed out.');
@@ -1771,9 +2297,9 @@
   });
 
   window.addEventListener('hashchange', () => {
-    const v = viewFromHash();
-    if (v === view) return;
-    view = v;
+    const was = hashFor();
+    route((location.hash || '').replace('#', ''));
+    if (hashFor() === was) return;
     render();
     window.scrollTo(0, 0);
   });

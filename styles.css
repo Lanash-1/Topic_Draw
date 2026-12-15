@@ -4,8 +4,9 @@
 
 :root {
   /* Layout: one tear-off calendar sheet is the hero. The controls and study
-     notes sit quietly on the wall around it. Red is kept for weekends, as on
-     a printed calendar; green only ever means done. */
+     notes sit quietly on the wall around it. Red is kept for Sundays and
+     ranges of days, as on a printed calendar, and for time's up; green only
+     ever means done. */
   --wall: #ebedf0;
   --sheet: #ffffff;
   --ink: #15181d;
@@ -141,7 +142,7 @@ b { font-weight: 600; }
   bottom: 0;
   z-index: 40;
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   padding-bottom: env(safe-area-inset-bottom, 0px);
   background: var(--sheet);
   border-top: 1px solid var(--rule);
@@ -161,7 +162,7 @@ b { font-weight: 600; }
   text-decoration: none;
 }
 
-.nav a[aria-current="page"] { color: var(--ink); }
+.nav a[aria-current] { color: var(--ink); }
 .nav a:focus-visible { outline-offset: -3px; }
 
 .nav svg {
@@ -221,7 +222,7 @@ b { font-weight: 600; }
   }
 
   .nav a:hover { color: var(--ink); }
-  .nav a[aria-current="page"] { background: var(--ink); color: var(--sheet); }
+  .nav a[aria-current] { background: var(--ink); color: var(--sheet); }
   .nav a:focus-visible { outline-offset: 2px; }
   .nav svg { width: 18px; height: 18px; }
 
@@ -298,46 +299,18 @@ textarea { display: block; min-height: 120px; resize: vertical; }
 input::placeholder, textarea::placeholder { color: var(--ink-soft); opacity: 1; }
 input[type="checkbox"] { accent-color: var(--ink); }
 
-/* Segmented control: Today, Weekend, Any time */
-.seg {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  padding: 4px;
-  border-radius: 999px;
-  background: var(--rule);
-}
-
-.seg-btn {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  height: 40px;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--ink-soft);
-  font-size: 15px;
-  font-weight: 600;
-}
-
-.seg-btn:hover { color: var(--ink); }
-
-.seg-btn[aria-pressed="true"] {
+input[type="date"] {
+  width: 100%;
+  height: 46px;
+  padding: 0 12px;
+  border: 1px solid var(--rule);
+  border-radius: 10px;
   background: var(--sheet);
   color: var(--ink);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, .16);
+  font-size: 16px;
 }
 
-.seg-mark {
-  width: 9px;
-  height: 9px;
-  border: 2px solid currentColor;
-  border-radius: 50%;
-}
-
-.seg-mark[data-mark="done"] { border-color: var(--good); background: var(--good); }
+input[type="radio"] { accent-color: var(--ink); }
 
 /* Domain chips: a sideways scroller on phones, wrapping rows on wide screens */
 .chips-wrap { display: flex; align-items: center; gap: 12px; min-width: 0; }
@@ -411,27 +384,23 @@ input[type="checkbox"] { accent-color: var(--ink); }
    -------------------------------------------------------------------------- */
 
 .draw { display: flex; flex-direction: column; max-width: 560px; margin: 0 auto; }
-.draw > .seg { margin-bottom: 12px; }
 .draw > .chips-wrap { margin-bottom: 18px; }
 .draw > .pad-col { margin-bottom: 34px; }
 .pad-col, .desk { min-width: 0; }
 
-/* Laptop: when and the sheet on the left, where from and the plan on the
-   right. The first row is exactly as tall as the segmented control, so the
-   sheet sits right under it however many rows of chips there are. */
+/* Laptop: the sheet on the left, where from and the plan on the right. */
 @media (min-width: 900px) {
   .draw {
     display: grid;
     grid-template-columns: minmax(380px, 460px) minmax(0, 1fr);
-    grid-template-rows: 48px auto 1fr;
+    grid-template-rows: auto 1fr;
     column-gap: 56px;
     max-width: none;
   }
 
-  .draw > .seg { grid-column: 1; grid-row: 1; margin: 0; }
-  .draw > .chips-wrap { grid-column: 2; grid-row: 1 / span 2; align-self: start; margin: 6px 0 30px; }
-  .draw > .pad-col { grid-column: 1; grid-row: 2 / span 2; margin: 26px 0 0; }
-  .draw > .desk { grid-column: 2; grid-row: 3; max-width: 660px; }
+  .draw > .chips-wrap { grid-column: 2; grid-row: 1; align-self: start; margin: 6px 0 30px; }
+  .draw > .pad-col { grid-column: 1; grid-row: 1 / span 2; margin: 0; }
+  .draw > .desk { grid-column: 2; grid-row: 2; max-width: 660px; }
 }
 
 /* The pad: binding board, the sheet, and the edges of the sheets beneath it */
@@ -531,24 +500,16 @@ input[type="checkbox"] { accent-color: var(--ink); }
 .sheet[data-red="true"] .weekday,
 .sheet[data-red="true"] .numeral { color: var(--red); }
 
-/* Weekend: two dates need the full width, so the month drops underneath */
-.sheet[data-slot="weekend"] .sheet-date { grid-template-columns: minmax(0, 1fr); }
-.sheet[data-slot="weekend"] .numeral { font-size: clamp(104px, 31vw, 150px); }
+/* A range of days: two dates need the full width, so the month drops underneath */
+.sheet[data-range="true"] .sheet-date { grid-template-columns: minmax(0, 1fr); }
+.sheet[data-range="true"] .numeral { font-size: clamp(104px, 31vw, 150px); }
 
-.sheet[data-slot="weekend"] .date-meta {
+.sheet[data-range="true"] .date-meta {
   flex-direction: row;
   align-items: baseline;
   justify-content: space-between;
   padding: 10px 0 0;
   text-align: left;
-}
-
-/* Any time: no date to print */
-.sheet[data-slot="free"] .numeral {
-  font-size: clamp(76px, 22vw, 104px);
-  line-height: .96;
-  text-transform: uppercase;
-  white-space: normal;
 }
 
 .stamp {
@@ -623,6 +584,13 @@ input[type="checkbox"] { accent-color: var(--ink); }
 }
 
 .sheet-actions .btn:not(.big) { flex: 1 1 auto; }
+
+/* Rows inside the actions: the main pair, then the smaller ones */
+.sheet-row, .sheet-more { display: flex; flex: 1 0 100%; flex-wrap: wrap; gap: 10px; }
+.sheet-more { gap: 8px; }
+.sheet-actions .sheet-more .btn { flex: 0 0 auto; }
+.sheet-ask, .sheet-late { flex: 1 0 100%; font-weight: 600; }
+.sheet-late { color: var(--red); }
 
 .pad-note {
   margin-top: 26px;
@@ -717,14 +685,18 @@ input[type="checkbox"] { accent-color: var(--ink); }
 .how li::before { content: counter(how); color: var(--ink); font: 900 34px/.95 var(--font-display); }
 .how b { color: var(--ink); }
 
-.recent li {
+.recent a {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 10px;
   padding: 13px 0;
   border-bottom: 1px solid var(--rule);
+  color: inherit;
+  text-decoration: none;
 }
+
+.recent a:hover .recent-title { text-decoration: underline; text-underline-offset: 2px; }
 
 .recent-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 a.soft { text-underline-offset: 2px; }
@@ -884,10 +856,12 @@ a.soft { text-underline-offset: 2px; }
 .hrow:last-child { border-bottom: 0; }
 .hdate { text-align: center; }
 .hday { display: block; font: 900 36px/.9 var(--font-display); white-space: nowrap; }
-.hrow[data-slot="weekend"] .hday { color: var(--red); font-size: 27px; line-height: 1.2; }
+.hrow[data-range="true"] .hday { color: var(--red); font-size: 27px; line-height: 1.2; }
 .hwd { color: var(--ink-soft); font-size: 11.5px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; white-space: nowrap; }
 .hmain { min-width: 0; }
 .hmain h3 { margin-top: 3px; font: 800 28px/1 var(--font-display); letter-spacing: .01em; overflow-wrap: anywhere; }
+.hmain h3 a { color: inherit; text-decoration: none; }
+.hmain h3 a:hover { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 3px; }
 
 .hnotes {
   max-height: 8.6em;
@@ -931,6 +905,114 @@ a.soft { text-underline-offset: 2px; }
 }
 
 /* --------------------------------------------------------------------------
+   Calendar page
+   -------------------------------------------------------------------------- */
+
+.cal-cols { display: flex; flex-direction: column; gap: 24px; }
+.cal-panel { padding: 14px 12px 16px; }
+
+.cal-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-bottom: 10px; }
+.cal-head h2 { font: 800 24px/1 var(--font-display); letter-spacing: .08em; text-align: center; text-transform: uppercase; }
+.cal-head .btn { width: 42px; padding: 0; font-size: 20px; }
+
+.cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px; }
+
+.cal-wd {
+  padding: 4px 0 6px;
+  color: var(--ink-soft);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: .08em;
+  text-align: center;
+}
+
+.cal-day {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-height: 54px;
+  padding: 5px 0 6px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ink-soft);
+}
+
+.cal-day:hover { background: color-mix(in srgb, var(--rule) 55%, transparent); }
+.cal-day[aria-pressed="true"] { background: var(--rule); }
+.cal-day[data-busy="true"], .cal-day[data-today="true"] { color: var(--ink); font-weight: 700; }
+
+.cal-n {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cal-day[data-today="true"] .cal-n { box-shadow: inset 0 0 0 2px var(--ink); }
+
+.cal-dots { display: flex; align-items: center; gap: 3px; min-height: 7px; }
+.cal-dots .dot { width: 7px; height: 7px; }
+.cal-more { color: var(--ink-soft); font-size: 9.5px; font-weight: 600; line-height: 1; }
+
+/* A topic not done yet is a ring in its domain's colour */
+.dot.ring { border: 1.5px solid var(--ink-soft); background: transparent; }
+
+@supports (color: oklch(0.5 0.1 100)) {
+  .dot.ring { border-color: oklch(var(--dot-l) .17 var(--hue)); background: transparent; }
+}
+
+.cal-list .month-head { margin: 0 0 12px; }
+.cal-list .empty { margin: 0; }
+
+.day-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--rule);
+  color: inherit;
+  text-decoration: none;
+}
+
+.day-list li:last-child .day-row { border-bottom: 0; }
+.day-row:hover .day-title { text-decoration: underline; text-underline-offset: 2px; }
+.day-main { display: flex; flex-direction: column; min-width: 0; }
+.day-title { font-weight: 600; overflow-wrap: anywhere; }
+
+@media (min-width: 900px) {
+  .cal-cols { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); align-items: start; gap: 32px; }
+  .cal-panel { padding: 18px 18px 20px; }
+  .cal-day { min-height: 64px; }
+}
+
+/* --------------------------------------------------------------------------
+   Topic page
+   -------------------------------------------------------------------------- */
+
+.topic-page { max-width: 680px; gap: 28px; }
+.back-row { margin-bottom: -12px; }
+
+.back {
+  color: var(--ink-soft);
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.back:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 2px; }
+.topic-head { display: flex; flex-direction: column; gap: 10px; }
+.tl-panel { margin-top: 14px; }
+.tl-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.tl-meta { margin-top: 6px; font-size: 13px; }
+.tl-panel .link-row { padding-top: 12px; }
+
+/* --------------------------------------------------------------------------
    Dialog and toast
    -------------------------------------------------------------------------- */
 
@@ -952,6 +1034,28 @@ dialog label { margin-bottom: -6px; font-size: 14px; font-weight: 600; }
 dialog textarea { min-height: 0; }
 .dlg-error { color: var(--red); font-size: 14px; font-weight: 500; }
 .dlg-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; margin-top: 6px; }
+.dlg-hint { font-size: 13.5px; }
+.dlg-dates { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.dlg-dates > span { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.dlg-picks { display: flex; flex-direction: column; gap: 8px; }
+
+/* A radio choice with a line of explanation */
+dialog label.choice {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  gap: 10px;
+  margin: 0;
+  padding: 12px 14px;
+  border: 1.5px solid var(--rule);
+  border-radius: 10px;
+  font-weight: 400;
+  cursor: pointer;
+}
+
+dialog label.choice:has(input:checked) { border-color: var(--ink); }
+.choice input { width: 18px; height: 18px; margin: 2px 0 0; }
+.choice b { display: block; font-size: 15px; }
+.choice-t { display: block; color: var(--ink-soft); font-size: 13.5px; line-height: 1.4; }
 
 .toast {
   position: fixed;

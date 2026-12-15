@@ -1,7 +1,7 @@
 {
   "name": "Topic Draw",
   "short_name": "Topic Draw",
-  "description": "Draw one random topic to study today, this weekend or any time.",
+  "description": "Draw one random topic to study, then give it a day or a few days.",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
