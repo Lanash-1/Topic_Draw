@@ -548,6 +548,37 @@ input[type="radio"] { accent-color: var(--ink); }
   text-transform: uppercase;
 }
 
+/* The domain line, with the copy button at its end */
+.topic-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+
+.icon-btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  margin: -12px -10px -12px 0;   /* a full-size target that leaves the line its height */
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--ink-soft);
+}
+
+.icon-btn:hover { color: var(--ink); background: var(--rule); }
+.icon-btn:active { transform: translateY(1px); }
+
+.icon-btn svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 .topic {
   font: 800 clamp(40px, 11.5vw, 58px)/.98 var(--font-display);
   letter-spacing: .005em;

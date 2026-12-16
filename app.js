@@ -782,7 +782,12 @@
 
   function topicHead(e) {
     const where = esc(e.domainName) + (e.group ? ' · ' + esc(e.group) : '');
-    return '<p class="eyebrow" style="--hue:' + num(e.hue) + '"><span class="dot" aria-hidden="true"></span>' + where + '</p>' +
+    return '<div class="topic-top">' +
+        '<p class="eyebrow" style="--hue:' + num(e.hue) + '"><span class="dot" aria-hidden="true"></span>' + where + '</p>' +
+        '<button type="button" class="icon-btn" id="copy-topic" data-action="copy-topic" data-arg="' + esc(e.id) + '" aria-label="Copy topic" title="Copy topic">' +
+          '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8.5" y="8.5" width="12" height="12" rx="2"></rect><path d="M15.5 8.5v-3a2 2 0 0 0-2-2h-8a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h3"></path></svg>' +
+        '</button>' +
+      '</div>' +
       '<h1 class="topic">' + esc(e.title) + '</h1>' +
       (e.desc ? '<p class="lede">' + esc(e.desc) + '.</p>' : '') +
       (e.keys.length ? '<ul class="keys" aria-label="Key ideas">' + e.keys.map((k) => '<li>' + esc(k) + '</li>').join('') + '</ul>' : '');
@@ -1402,6 +1407,22 @@
     });
   }
 
+  // Copies text, or shows it for copying by hand when the clipboard is out of reach.
+  async function copyText(text, o) {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(o.done);
+    } catch (err) {
+      await ask({
+        title: o.title,
+        body: o.body,
+        fields: '<label class="sr-only" for="dlg-copy">' + esc(o.label) + '</label><textarea id="dlg-copy" rows="' + o.rows + '" readonly>' + esc(text) + '</textarea>',
+        ok: 'Close',
+        cancel: false
+      });
+    }
+  }
+
   // One radio choice with a line of explanation.
   function choice(name, value, on, title, text) {
     return '<label class="choice"><input type="radio" name="' + name + '" value="' + value + '"' + (on ? ' checked' : '') + '>' +
@@ -1831,6 +1852,19 @@
       drawNew();
     },
 
+    // The title and the line under it, as they read on the sheet.
+    async 'copy-topic'(arg) {
+      const e = entryById(arg);
+      if (!e) return;
+      await copyText(e.title + (e.desc ? '\n' + e.desc + '.' : ''), {
+        done: 'Topic copied.',
+        title: 'Copy this topic',
+        body: 'Select this text and copy it.',
+        label: 'Topic text',
+        rows: 4
+      });
+    },
+
     async reroll() {
       const e = openEntry();
       if (!e) return;
@@ -2096,19 +2130,13 @@
       delete copy.sync;
       delete copy.dirty;
       delete copy.gone;
-      const text = JSON.stringify(copy);
-      try {
-        await navigator.clipboard.writeText(text);
-        toast('Backup copied. Paste it somewhere safe.');
-      } catch (err) {
-        await ask({
-          title: 'Copy your backup',
-          body: 'Select all of this text, copy it, and keep it somewhere safe.',
-          fields: '<label class="sr-only" for="dlg-backup">Backup text</label><textarea id="dlg-backup" rows="8" readonly>' + esc(text) + '</textarea>',
-          ok: 'Close',
-          cancel: false
-        });
-      }
+      await copyText(JSON.stringify(copy), {
+        done: 'Backup copied. Paste it somewhere safe.',
+        title: 'Copy your backup',
+        body: 'Select all of this text, copy it, and keep it somewhere safe.',
+        label: 'Backup text',
+        rows: 8
+      });
     },
 
     async restore() {
