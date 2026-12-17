@@ -631,6 +631,44 @@ input[type="radio"] { accent-color: var(--ink); }
   font-variant-numeric: tabular-nums;
 }
 
+.pad-three { margin-top: 4px; text-align: center; }
+.pad-three .check { margin: 0; color: var(--ink-soft); font-size: 13.5px; }
+
+/* "Pick from three": the topics on offer, as cards on the sheet */
+.choices { display: flex; flex-direction: column; gap: 8px; }
+
+.choice-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  padding: 12px 14px 13px;
+  border: 1.5px solid var(--rule);
+  border-radius: 10px;
+  background: transparent;
+  text-align: left;
+}
+
+.choice-card:hover { border-color: var(--ink); }
+.choice-card:active { transform: translateY(1px); }
+
+.choice-title {
+  font: 800 27px/1 var(--font-display);
+  letter-spacing: .01em;
+  overflow-wrap: anywhere;
+}
+
+.choice-desc {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--ink-soft);
+  font-size: 14px;
+  line-height: 1.4;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
 /* The one piece of motion: the old sheet tears away */
 .torn {
   position: fixed;
@@ -908,6 +946,65 @@ a.soft { text-underline-offset: 2px; }
 
 .hact { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; grid-column: 2; }
 
+/* Progress, at the top of the History page */
+.progress { display: flex; flex-direction: column; }
+.tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 14px; }
+
+.tile {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 14px 14px 15px;
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+  background: var(--sheet);
+}
+
+.tile-label {
+  color: var(--ink-soft);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: .07em;
+  text-transform: uppercase;
+}
+
+.tile-value { font: 900 40px/.95 var(--font-display); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tile-sub { color: var(--ink-soft); font-size: 13px; line-height: 1.35; }
+
+/* 26 weeks of days: one column a week, Monday at the top */
+.heat {
+  display: grid;
+  grid-template-rows: repeat(7, auto);
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 3px;
+  max-width: 560px;
+  margin-top: 18px;
+}
+
+.heat span { aspect-ratio: 1; border-radius: 2px; background: var(--rule); }
+.heat span[data-l=""] { background: transparent; }
+.heat span[data-l="1"] { background: color-mix(in srgb, var(--ink) 35%, transparent); }
+.heat span[data-l="2"] { background: var(--ink); }
+.heat-note { margin-top: 10px; font-size: 13px; }
+
+.stale li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas: "dot name btn" ". when btn";
+  align-items: center;
+  gap: 2px 10px;
+  padding: 11px 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.stale .dot { grid-area: dot; }
+.stale-name { grid-area: name; font-weight: 600; overflow-wrap: anywhere; }
+.stale .soft { grid-area: when; font-size: 13px; }
+.stale .btn { grid-area: btn; }
+
 .data { margin-top: 18px; }
 .data > .soft { max-width: 62ch; padding-top: 12px; }
 
@@ -930,6 +1027,7 @@ a.soft { text-underline-offset: 2px; }
 
 @media (min-width: 760px) {
   .panel { padding: 24px 26px 28px; }
+  .tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .tlist { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 36px; }
   .hrow { grid-template-columns: 64px minmax(0, 1fr) auto; padding: 18px 22px; }
   .hact { grid-column: 3; align-self: center; justify-content: flex-end; }
@@ -1042,6 +1140,9 @@ a.soft { text-underline-offset: 2px; }
 .tl-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
 .tl-meta { margin-top: 6px; font-size: 13px; }
 .tl-panel .link-row { padding-top: 12px; }
+.review-panel { margin-top: 14px; }
+.review-panel .link-row { padding-top: 14px; }
+.review-panel .rv-more { padding-top: 8px; }
 
 /* --------------------------------------------------------------------------
    Welcome and the Add topics page

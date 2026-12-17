@@ -19,10 +19,13 @@
 
   const LIB = window.TOPIC_LIBRARY || [];
   const IMPORT = window.TOPIC_IMPORT;
+  const EXPORT = window.TOPIC_EXPORT;
   const APP_NAME = 'Topic Draw';
   // The key keeps the app's first name on purpose: renaming it would orphan
   // everything people have already saved in their browsers.
   const STORE_KEY = 'topic-of-the-day:v1';
+  // "Pick from three" is a choice for this device only, so it is kept apart from the data.
+  const THREE_KEY = 'topic-of-the-day:three';
   const VIEWS = ['draw', 'topics', 'calendar', 'history'];   // the tabs; 'topic' and 'add' open over them
   const CUSTOM_HUES = [30, 120, 275, 170, 320, 75, 210, 0];
   // The library syncs as one item, and the sync service refuses one of 250,000 characters or more.
@@ -46,6 +49,11 @@
   };
   const PLAN_KINDS = Object.keys(PLAN_STEPS);
   const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+  // A finished topic comes back for review after 3 days, then 2 weeks, then 2
+  // months. "Shaky" starts it over at 3 days; "stop" ends the reviews.
+  const REVIEW_DAYS = [3, 14, 60];
+  const REVIEW_RESULTS = ['ok', 'shaky', 'stop'];
 
   // Study prompts for domains that do not bring their own (the ones you create).
   const DEFAULT_PLAN = {
@@ -250,8 +258,17 @@
       start: tl.start,     // yyyy-mm-dd, or '' until it is given dates
       end: tl.end,
       plan: tl.plan,       // day (4 steps), multi (6 steps over the days) or short (3 steps, older entries)
-      letGoAt: num(e.letGoAt)   // when it was let go and kept as not finished, or 0
+      letGoAt: num(e.letGoAt),  // when it was let go and kept as not finished, or 0
+      reviews: cleanReviews(e.reviews)   // [{ at, result }], oldest first
     };
+  }
+
+  function cleanReviews(list) {
+    return (Array.isArray(list) ? list : [])
+      .filter((r) => r && typeof r === 'object' && REVIEW_RESULTS.indexOf(r.result) >= 0 && num(r.at) > 0)
+      .map((r) => ({ at: Math.trunc(num(r.at)), result: r.result }))
+      .sort((a, b) => a.at - b.at)
+      .slice(-20);
   }
 
   // Accepts anything (old saves, pasted backups, data from the account) and
@@ -343,6 +360,9 @@
 
   route((location.hash || '').replace('#', ''));
   let fresh = false;          // true for the one render right after a draw
+  let three = null;           // the topics offered by "Pick from three", while the sheet shows them
+  let drawThree = false;      // whether a draw offers three topics (this device's choice)
+  try { drawThree = localStorage.getItem(THREE_KEY) === '1'; } catch (err) { /* storage blocked: off */ }
   let shownDay = dayKey(new Date());
 
   /* ---------------------------------------------------------------- *
@@ -420,8 +440,12 @@
    * ---------------------------------------------------------------- */
 
   // Picks a domain first, then a topic, so that "Any domain" does not
-  // favour whichever domain happens to have the most topics.
-  function pick(src, avoid) {
+  // favour whichever domain happens to have the most topics. Given `now`, a
+  // domain you have not drawn from in a while is more likely to come up: up
+  // to three times as likely after four weeks. Domains in `skip` (the ones
+  // already offered when picking from three) are passed over while another
+  // domain has something to offer.
+  function pick(src, avoid, now, skip) {
     let buckets = [];
     src.list.forEach((d) => {
       const open = d.topics.filter((t) => !src.used[t.id]);
@@ -432,8 +456,47 @@
       .map((b) => ({ d: b.d, open: b.open.filter((t) => avoid.indexOf(t.id) < 0) }))
       .filter((b) => b.open.length);
     if (unseen.length) buckets = unseen;
-    const b = buckets[Math.floor(Math.random() * buckets.length)];
+    if (skip) {
+      const others = buckets.filter((b) => !skip[b.d.id]);
+      if (others.length) buckets = others;
+    }
+    let b = buckets[buckets.length - 1];
+    if (now && buckets.length > 1) {
+      const last = lastDrawn();
+      // Days since the last draw, 0 to 28; never drawn counts as 28.
+      const weights = buckets.map((x) => 1 + Math.min(28, Math.max(0, last[x.d.id] ? (now - last[x.d.id]) / 864e5 : 28)) / 14);
+      let r = Math.random() * weights.reduce((n, w) => n + w, 0);
+      for (let i = 0; i < buckets.length; i++) {
+        r -= weights[i];
+        if (r < 0) { b = buckets[i]; break; }
+      }
+    } else {
+      b = buckets[Math.floor(Math.random() * buckets.length)];
+    }
     return { d: b.d, t: b.open[Math.floor(Math.random() * b.open.length)] };
+  }
+
+  // When each domain was last drawn from: { domainId: drawnAt }.
+  function lastDrawn() {
+    const out = {};
+    state.log.forEach((e) => { if (e.drawnAt > (out[e.domainId] || 0)) out[e.domainId] = e.drawnAt; });
+    return out;
+  }
+
+  // Up to three topics to choose from, from different domains while there
+  // are enough of them. Fewer when fewer are left.
+  function pickThree(avoid) {
+    const src = source();
+    const now = Date.now();
+    const got = [];
+    const doms = {};
+    for (let i = 0; i < 3; i++) {
+      const g = pick(src, avoid.concat(got.map((x) => x.t.id)), now, doms);
+      if (!g || got.some((x) => x.t.id === g.t.id)) break;   // nothing else left
+      got.push(g);
+      doms[g.d.id] = true;
+    }
+    return got;
   }
 
   // The entry keeps its own copy of the topic, so history survives later edits.
@@ -451,6 +514,7 @@
     e.doneAt = 0;
     e.steps = [];
     e.notes = '';
+    e.reviews = [];
   }
 
   function showDrawn(e) {
@@ -460,21 +524,25 @@
     announce('Drawn: ' + e.title + ', ' + e.domainName + '.');
   }
 
-  // A new topic comes with no dates: the sheet asks for them next.
-  function drawNew() {
+  // A new topic comes with no dates: the sheet asks for them next. `chosen`
+  // is a topic picked from three, and `passed` the ones offered beside it,
+  // which Swap then leaves alone for a while.
+  function drawNew(chosen, passed) {
     if (openEntry()) return;
-    const got = pick(source(), []);
+    three = null;
+    const got = chosen || pick(source(), [], Date.now());
     if (!got) { commit(); return; }   // the sheet explains why
     const e = {
       id: uid(),
       slot: 'free',
       date: todayKey(),   // the day it was drawn, never changed
       createdAt: Date.now(),
-      skipped: [],
+      skipped: (passed || []).slice(),
       start: '',
       end: '',
       plan: 'day',
-      letGoAt: 0
+      letGoAt: 0,
+      reviews: []
     };
     setTopic(e, got);
     tearOff();
@@ -487,7 +555,7 @@
 
   function reroll(e) {
     const src = source();
-    const got = pick(src, e.skipped.concat(e.topicId));
+    const got = pick(src, e.skipped.concat(e.topicId), Date.now());
     if (!got) {
       toast(src.one ? 'That was the last topic left in ' + src.one.name + '.' : 'That was the last topic left.');
       return;
@@ -615,6 +683,50 @@
     touch(e);
   }
 
+  /* Reviews of finished topics */
+
+  // Where an entry's reviews stand. `next` is the day the next review is due,
+  // or '' when there is none: not done, stopped, all three done, or no date
+  // to count from. `count` is the reviews answered (not the stop).
+  function reviewInfo(e) {
+    let level = 0;
+    let count = 0;
+    let stopped = false;
+    e.reviews.forEach((r) => {
+      if (r.result === 'ok') { level++; count++; }
+      else if (r.result === 'shaky') { level = 0; count++; }
+      else stopped = true;
+    });
+    const last = e.reviews[e.reviews.length - 1] || null;
+    const base = last ? last.at : e.doneAt;
+    const next = !e.done || stopped || level >= REVIEW_DAYS.length || base <= 0
+      ? '' : addDaysKey(dayKey(new Date(base)), REVIEW_DAYS[level]);
+    return { level: level, count: count, stopped: stopped, last: last, base: base, next: next };
+  }
+
+  // Finished topics due for review, the longest waiting first.
+  function dueReviews(today) {
+    return state.log
+      .map((e) => ({ e: e, r: reviewInfo(e) }))
+      .filter((x) => x.r.next && x.r.next <= today)
+      .sort((a, b) => (a.r.next < b.r.next ? -1 : a.r.next > b.r.next ? 1 : 0) ||
+        a.e.doneAt - b.e.doneAt || (a.e.id < b.e.id ? -1 : a.e.id > b.e.id ? 1 : 0));
+  }
+
+  function addReview(e, result) {
+    const r = { at: Date.now(), result: result };
+    e.reviews = e.reviews.concat(r).slice(-20);
+    touch(e);
+    return r;
+  }
+
+  // The Undo of addReview.
+  function dropReview(e, at) {
+    if (!e.reviews.some((r) => r.at === at)) return;
+    e.reviews = e.reviews.filter((r) => r.at !== at);
+    touch(e);
+  }
+
   /* Words */
 
   // "Mon 15 Dec".
@@ -636,6 +748,8 @@
   }
 
   const inDays = (n) => (n === 1 ? 'tomorrow' : 'in ' + n + ' days');
+  // "16 days ago", from the day of a timestamp to today.
+  const daysAgo = (at, today) => plural(daysBetween(dayKey(new Date(at)), today), 'day', 'days') + ' ago';
 
   // Where a topic stands against its dates: "ends in 2 days", "starts tomorrow", "time's up"...
   function timelineStatus(e, today) {
@@ -866,6 +980,22 @@
       '<div class="sheet-actions"><button type="button" class="btn primary big" id="act-a" data-action="draw">Draw a topic</button></div>';
   }
 
+  // "Pick from three": the topics offered, one card each. Choosing one draws it.
+  function threeBody(list, src) {
+    const cards = list.map((x, i) =>
+      '<button type="button" class="choice-card" id="pick-' + i + '" data-action="take-three" data-arg="' + esc(x.t.id) + '" style="--hue:' + num(x.d.hue) + '">' +
+        '<span class="eyebrow"><span class="dot" aria-hidden="true"></span>' + esc(x.d.name) + '</span>' +
+        '<span class="choice-title">' + esc(x.t.title) + '</span>' +
+        (x.t.desc ? '<span class="choice-desc">' + esc(x.t.desc) + '.</span>' : '') +
+      '</button>').join('');
+    return '<p class="eyebrow" id="pick-label">Pick one</p>' +
+      '<div class="choices" role="group" aria-labelledby="pick-label">' + cards + '</div>' +
+      '<div class="sheet-actions"><div class="sheet-more">' +
+        (src.left > list.length ? btn('Three others', 'three-others', 'quiet small', 'act-b') : '') +
+        btn('Cancel', 'three-cancel', 'quiet small', 'act-c') +
+      '</div></div>';
+  }
+
   function allDrawnBody(src) {
     const where = src.one ? esc(src.one.name) : 'your domains';
     return '<p class="eyebrow">All drawn</p>' +
@@ -889,6 +1019,7 @@
     const st = e ? (e.done ? 'done' : 'open') : 'empty';
     let body;
     if (e) body = topicBody(e, isTimesUp(e, dayKey(now)));
+    else if (three) body = threeBody(three, src);
     else if (!src.total) body = noTopicsBody(src);
     else if (!src.left) body = allDrawnBody(src);
     else body = readyBody(src);
@@ -896,7 +1027,8 @@
     let note = '';
     if (src.total) {
       note = '<p class="pad-note">' + src.left + ' of ' + src.total + ' topics left ' +
-        (src.one ? 'in ' + esc(src.one.name) : 'across ' + plural(src.list.length, 'domain', 'domains')) + '</p>';
+        (src.one ? 'in ' + esc(src.one.name) : 'across ' + plural(src.list.length, 'domain', 'domains')) + '</p>' +
+        '<p class="pad-three"><label class="check"><input type="checkbox" id="draw-three"' + (drawThree ? ' checked' : '') + '>Pick from three</label></p>';
     }
 
     return '<div class="pad" data-stack="' + Math.min(2, src.left) + '">' +
@@ -953,6 +1085,23 @@
       '</div>';
   }
 
+  // Finished topics that are due for review, on the Draw page.
+  function reviewsDueHtml() {
+    const today = todayKey();
+    const due = dueReviews(today);
+    if (!due.length) return '';
+    const rows = due.slice(0, 3).map((x) =>
+      '<li style="--hue:' + num(x.e.hue) + '"><a href="#topic/' + esc(x.e.id) + '" data-nav="topic/' + esc(x.e.id) + '">' +
+      '<span class="dot" aria-hidden="true"></span>' +
+      '<span class="recent-title">' + esc(x.e.title) + '</span>' +
+      '<span class="soft">' + (x.r.last ? 'last reviewed ' : 'finished ') + daysAgo(x.r.base, today) + '</span></a></li>'
+    ).join('');
+    return '<section class="block">' +
+      '<div class="block-head"><h2>Time to review</h2><span class="soft">' + due.length + ' due</span></div>' +
+      '<ul class="recent">' + rows + '</ul>' +
+      '</section>';
+  }
+
   function idleHtml() {
     if (!state.log.length) {
       return '<section class="block">' +
@@ -994,7 +1143,9 @@
   }
 
   function viewDraw() {
-    const e = currentEntry();
+    if (three && (openEntry() || !drawThree)) three = null;   // drawn meanwhile, here or on another device
+    // While three topics are on offer, the sheet is a fresh one for today.
+    const e = three ? null : currentEntry();
     const src = source();
     const empty = !allDomains().length;
     setTint(e ? e.hue : src.one ? src.one.hue : null);
@@ -1002,7 +1153,7 @@
       (empty ? '' : drawChips(src)) +
       '<div class="pad-col">' + (empty && !e ? welcomeHtml('h1') : padHtml(new Date(), e, src)) + '</div>' +
       // The plan and notes wait until the topic has its dates.
-      '<div class="desk">' + (e && assigned(e) ? deskHtml(e) : idleHtml()) +
+      '<div class="desk">' + reviewsDueHtml() + (e && assigned(e) ? deskHtml(e) : idleHtml()) +
         '<p class="sync-line soft" data-sync-slot="line">' + syncLineHtml() + '</p></div>' +
       '</div>';
   }
@@ -1224,6 +1375,93 @@
    * View: History
    * ---------------------------------------------------------------- */
 
+  // Monday of the week a day is in.
+  const mondayOf = (k) => addDaysKey(k, -((fromKey(k).getDay() + 6) % 7));
+
+  // How you are getting on: counts, the last six months day by day, and the
+  // domains you have not drawn from for a while.
+  function progressHtml(today) {
+    const log = state.log;
+    const doneDay = (e) => dayKey(new Date(e.doneAt));
+    const fin = log.filter((e) => e.done);
+    const timed = fin.filter((e) => e.doneAt > 0);
+    const thisMonth = timed.filter((e) => doneDay(e).slice(0, 7) === today.slice(0, 7)).length;
+
+    // Weeks in a row with a topic finished. This week still counts while it has none yet.
+    const weeks = {};
+    timed.forEach((e) => { weeks[mondayOf(doneDay(e))] = true; });
+    let wk = mondayOf(today);
+    if (!weeks[wk]) wk = addDaysKey(wk, -7);
+    let streak = 0;
+    while (weeks[wk]) { streak++; wk = addDaysKey(wk, -7); }
+
+    const letGo = log.filter((e) => !e.done && e.letGoAt > 0).length;
+    const closed = fin.length + letGo;
+    const dated = fin.filter(assigned);
+    const avg = dated.length ? Math.round(dated.reduce((n, e) => n + entryDays(e), 0) / dated.length * 10) / 10 : 0;
+
+    const tile = (label, value, sub) =>
+      '<div class="tile"><span class="tile-label">' + label + '</span><span class="tile-value">' + value + '</span><span class="tile-sub">' + sub + '</span></div>';
+    const tiles = tile('Finished', fin.length, thisMonth + ' this month') +
+      tile('Week streak', streak, streak === 0 ? 'finish one this week to start' : streak === 1 ? 'week in a row' : 'weeks in a row') +
+      tile('Finish rate', closed ? Math.round(100 * fin.length / closed) + '%' : '–', letGo + ' let go') +
+      tile('Average', dated.length ? (avg === 1 ? '1 day' : avg + ' days') : '–', 'per finished topic');
+
+    // 26 weeks, Monday to Sunday in each column, ending with this week.
+    const first = addDaysKey(mondayOf(today), -25 * 7);
+    const level = {};
+    timed.forEach((e) => { level[doneDay(e)] = 2; });
+    log.forEach((e) => {
+      if (!assigned(e)) return;
+      let end = e.end;
+      if (!e.done && isLetGo(e)) {
+        const gone = dayKey(new Date(e.letGoAt));   // a let-go topic stops on the day it was let go
+        if (gone < end) end = gone;
+      }
+      if (end > today) end = today;   // open ones run to today; nothing is shown ahead of it
+      for (let k = e.start < first ? first : e.start; k <= end; k = addDaysKey(k, 1)) {
+        if (!level[k]) level[k] = 1;
+      }
+    });
+    let cells = '';
+    let on = 0;
+    let finishedDays = 0;
+    for (let i = 0; i < 26 * 7; i++) {
+      const k = addDaysKey(first, i);
+      const l = k > today ? '' : String(level[k] || 0);
+      if (l === '1') on++;
+      if (l === '2') finishedDays++;
+      cells += '<span data-l="' + l + '"></span>';
+    }
+    const heat = '<div class="heat" role="img" aria-label="The last six months: ' +
+      plural(on + finishedDays, 'day', 'days') + ' with a topic on, and ' + plural(finishedDays, 'day', 'days') + ' you finished one.">' + cells + '</div>';
+
+    // Domains with topics still to draw that you have left alone for two weeks or more.
+    const last = lastDrawn();
+    const used = usedIds();
+    const stale = activeDomains()
+      .filter((d) => d.topics.some((t) => !used[t.id]))
+      .map((d) => ({ d: d, at: last[d.id] || 0 }))
+      .filter((x) => !x.at || daysBetween(dayKey(new Date(x.at)), today) >= 14)
+      .sort((a, b) => a.at - b.at)
+      .slice(0, 3);
+    const staleHtml = stale.length
+      ? '<h3 class="group">Not drawn lately</h3><ul class="stale">' + stale.map((x) =>
+          '<li style="--hue:' + num(x.d.hue) + '"><span class="dot" aria-hidden="true"></span>' +
+          '<span class="stale-name">' + esc(x.d.name) + '</span>' +
+          '<span class="soft">' + (x.at ? 'last drawn ' + daysAgo(x.at, today) : 'never drawn') + '</span>' +
+          btn('Draw from it', 'draw-from', 'quiet small', '', x.d.id) + '</li>').join('') + '</ul>'
+      : '';
+
+    return '<section class="block progress">' +
+      '<div class="block-head"><h2>Progress</h2></div>' +
+      '<div class="tiles">' + tiles + '</div>' +
+      heat +
+      '<p class="soft heat-note">The last six months, a square a day. Faint: a topic was on. Solid: you finished one.</p>' +
+      staleHtml +
+      '</section>';
+  }
+
   function viewHistory() {
     setTint(null);
     const today = todayKey();
@@ -1285,12 +1523,14 @@
       '<p class="soft">' + (log.length
         ? doneCount + ' done · ' + (log.length - doneCount) + ' not done · ' + plural(log.length, 'topic', 'topics') + ' drawn'
         : 'What you have drawn and studied.') + '</p></div>' +
+      (log.length ? progressHtml(today) : '') +
       body +
       '<section class="block data">' +
         '<div class="block-head"><h2>' + (sync.backend ? 'Sync and backup' : 'Your data') + '</h2></div>' +
         '<div class="sync-box" data-sync-slot="box">' + syncBoxHtml() + '</div>' +
         '<p class="soft">' + dataNote + '</p>' +
         '<div class="link-row">' +
+          (log.length ? '<button type="button" class="btn quiet small" data-action="export-md">Export notes as Markdown</button>' : '') +
           '<button type="button" class="btn quiet small" data-action="backup">Copy backup</button>' +
           '<button type="button" class="btn quiet small" data-action="restore">Restore from backup</button>' +
           '<button type="button" class="btn quiet small danger" data-action="erase">Erase everything</button>' +
@@ -1417,6 +1657,37 @@
       '</section>';
   }
 
+  // Reviewing a finished topic: due, waiting for its day, or over.
+  function reviewPanel(e, today) {
+    if (!e.done) return '';
+    const r = reviewInfo(e);
+    let body;
+    if (r.stopped) {
+      body = '<p class="soft">You stopped reviewing this topic.</p>';
+    } else if (r.level >= REVIEW_DAYS.length) {
+      body = '<p class="soft">Reviewed ' + plural(r.count, 'time', 'times') + '. Nothing left to review.</p>';
+    } else if (!r.next) {
+      return '';   // finished before the app kept the time, so there is no day to count from
+    } else if (r.next <= today) {
+      const n = daysBetween(dayKey(new Date(r.base)), today);
+      body = '<p class="soft">It has been ' + plural(n, 'day', 'days') + ' since you ' + (r.last ? 'last reviewed' : 'finished') +
+          ' it. Try to recall the key ideas before you look at your notes.</p>' +
+        '<div class="link-row">' +
+          btn('I remembered it', 'review-ok', 'primary', 'rv-ok', e.id) +
+          btn('It was shaky', 'review-shaky', '', 'rv-shaky', e.id) +
+        '</div>' +
+        '<div class="link-row rv-more">' + btn('Stop reviewing', 'review-stop', 'quiet small', 'rv-stop', e.id) + '</div>';
+    } else {
+      body = '<p class="soft">Next review on ' + shortDate(r.next) + '.' +
+        (r.count ? ' Reviewed ' + plural(r.count, 'time', 'times') + ' so far: last time ' +
+          (r.last.result === 'ok' ? 'remembered' : 'it was shaky') + '.' : '') + '</p>';
+    }
+    return '<section class="block">' +
+      '<div class="block-head"><h2>Review</h2></div>' +
+      '<div class="panel review-panel">' + body + '</div>' +
+      '</section>';
+  }
+
   function viewTopic() {
     const e = entryById(topicId);
     const back = '<p class="back-row"><a class="back" href="#' + lastTab + '" data-nav="back"><span aria-hidden="true">‹ </span>' + TAB_NAMES[lastTab] + '</a></p>';
@@ -1430,6 +1701,7 @@
     return '<div class="page topic-page">' + back +
       '<header class="topic-head">' + topicHead(e) + '</header>' +
       timelinePanel(e, todayKey(), !!cur && cur.id === e.id) +
+      reviewPanel(e, todayKey()) +
       deskHtml(e) +
       '</div>';
   }
@@ -1454,6 +1726,7 @@
     app.querySelectorAll('.chips[id]').forEach((el) => { scrolls[el.id] = el.scrollLeft; });
 
     shownDay = dayKey(new Date());
+    if (view !== 'draw') three = null;   // an offer lasts while you look at it
     app.innerHTML = view === 'topics' ? viewTopics() : view === 'history' ? viewHistory()
       : view === 'calendar' ? viewCalendar() : view === 'topic' ? viewTopic() : view === 'add' ? viewAdd() : viewDraw();
     document.body.setAttribute('data-view', view);
@@ -2083,16 +2356,76 @@
    * Actions (buttons carry data-action, and sometimes data-arg)
    * ---------------------------------------------------------------- */
 
+  // Answers a review on a topic page, with an Undo.
+  function review(id, result) {
+    const e = entryById(id);
+    if (!e) return;
+    const due = reviewInfo(e).next;
+    if (!due || due > todayKey()) return;   // answered already, perhaps by a second click
+    const r = addReview(e, result);
+    commit();
+    const next = reviewInfo(e).next;
+    toast(result === 'stop' ? 'Stopped reviewing ' + e.title + '.'
+      : next ? 'Next review on ' + shortDate(next) + '.'
+        : 'That was the last review of ' + e.title + '.', () => {
+      const x = entryById(id);
+      if (!x) return;
+      dropReview(x, r.at);
+      commit();
+    });
+  }
+
+  // Shows the topics to pick from on the sheet.
+  function offerThree(list) {
+    three = list;
+    render();
+    const first = $('#pick-0');
+    if (first) first.focus();
+    announce('Pick one: ' + list.map((x) => x.t.title).join(', ') + '.');
+  }
+
   const actions = {
     domain(arg) {
       state.domain = arg;
+      three = null;   // what was on offer came from somewhere else
       commit();
     },
 
     draw() {
       if (openEntry()) return;   // one topic at a time
       if (!allDomains().length) { go('add'); return; }   // nothing to draw from
-      drawNew();
+      if (!drawThree) { drawNew(); return; }
+      const got = pickThree([]);
+      if (got.length < 2) { drawNew(got[0]); return; }   // nothing to choose between
+      offerThree(got);
+    },
+
+    'take-three'(arg) {
+      if (!three || openEntry()) return;
+      const got = three.find((x) => x.t.id === arg);
+      // The library may have changed since: take the topic as it is now, if it can still be drawn.
+      const d = got && domainById(got.d.id);
+      const t = d && d.topics.find((x) => x.id === arg);
+      if (!t || source().used[t.id]) {
+        three = null;
+        render();
+        toast('That topic can no longer be drawn.');
+        return;
+      }
+      drawNew({ d: d, t: t }, three.filter((x) => x !== got).map((x) => x.t.id));
+    },
+
+    'three-others'() {
+      if (!three) return;
+      const got = pickThree(three.map((x) => x.t.id));
+      if (got.length) offerThree(got);
+    },
+
+    'three-cancel'() {
+      three = null;
+      render();
+      const a = $('#act-a');
+      if (a) a.focus();
     },
 
     // The title and the line under it, as they read on the sheet.
@@ -2201,6 +2534,18 @@
       if (!e) return;
       setLetGo(e, false);
       commit();
+    },
+
+    'review-ok'(arg) { review(arg, 'ok'); },
+    'review-shaky'(arg) { review(arg, 'shaky'); },
+    'review-stop'(arg) { review(arg, 'stop'); },
+
+    'draw-from'(arg) {
+      if (!domainById(arg) || state.off[arg]) return;
+      state.domain = arg;
+      three = null;
+      save();
+      go('draw');
     },
 
     /* Calendar */
@@ -2431,6 +2776,37 @@
       commit();
     },
 
+    // Every topic as a Markdown file, in one zip.
+    'export-md'() {
+      const today = todayKey();
+      const cur = currentEntry();
+      const taken = {};
+      const files = state.log.map((e) => {
+        const plan = planFor(e);
+        return {
+          name: EXPORT.fileName(e, taken),
+          text: EXPORT.markdown(e, {
+            // A straight apostrophe in "time's up", as the Android app writes it.
+            status: statusLabel(e, today, !!cur && cur.id === e.id).toLowerCase().replace(/\u2019/g, "'"),
+            finished: e.done && e.doneAt > 0 ? dayKey(new Date(e.doneAt)) : '',
+            planTitle: plan.title,
+            plan: plan.steps.map((st, i) => ({ heading: st.h, minutes: st.m, done: e.steps[i] === true })),
+            reviews: e.reviews.map((r) => ({ day: dayKey(new Date(r.at)), result: r.result })),
+            explanation: ''   // the explainer runs only in the Android app
+          })
+        };
+      });
+      if (!files.length) return;
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([EXPORT.zip(files)], { type: 'application/zip' }));
+      a.download = 'topic-draw-notes-' + today + '.zip';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+      toast('Exported ' + plural(files.length, 'topic', 'topics') + '.');
+    },
+
     'put-back'(arg) {
       const i = state.log.findIndex((x) => x.id === arg);
       if (i < 0) return;
@@ -2591,6 +2967,13 @@
       t.closest('.step').classList.toggle('is-done', t.checked);
       touch(e);
       save();
+    } else if (t.id === 'draw-three') {
+      drawThree = t.checked;
+      try { localStorage.setItem(THREE_KEY, drawThree ? '1' : '0'); } catch (err) { /* kept for this visit only */ }
+      if (!drawThree && three) {
+        three = null;
+        render();
+      }
     } else if (t.id === 'use-domain') {
       const d = libDomain();
       if (!d) return;
