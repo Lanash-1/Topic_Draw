@@ -6,7 +6,9 @@
  * localStorage, so the site
  * works with no server at all. Signing in is optional (see the Sync section
  * and sync-firebase.js) and keeps a copy in the visitor's own account.
- * The built-in library lives in topics.js.
+ * The ready-made library lives in topics.js, and import.js has the prompt
+ * and the reader for lists made with any AI. A new visitor starts with no
+ * topics and picks one or the other.
  */
 (function () {
   'use strict';
@@ -16,12 +18,15 @@
    * ---------------------------------------------------------------- */
 
   const LIB = window.TOPIC_LIBRARY || [];
+  const IMPORT = window.TOPIC_IMPORT;
   const APP_NAME = 'Topic Draw';
   // The key keeps the app's first name on purpose: renaming it would orphan
   // everything people have already saved in their browsers.
   const STORE_KEY = 'topic-of-the-day:v1';
-  const VIEWS = ['draw', 'topics', 'calendar', 'history', 'topic'];
+  const VIEWS = ['draw', 'topics', 'calendar', 'history'];   // the tabs; 'topic' and 'add' open over them
   const CUSTOM_HUES = [30, 120, 275, 170, 320, 75, 210, 0];
+  // The library syncs as one item, and the sync service refuses one of 250,000 characters or more.
+  const MAX_LIBRARY = 240000;
 
   const WD = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
   const MON = ['January', 'February', 'March', 'April', 'May', 'June', 'July',
@@ -156,12 +161,15 @@
       mode: 'day',      // unused: kept so that older saves and backups still match
       domain: 'any',    // where the next draw pulls from
       libDomain: '',    // domain open on the Topics page
-      domains: [],      // domains you created: { id, name, hue, topics: [{ id, t }] }
-      extra: {},        // topics you added to built-in domains: { domainId: [{ id, t }] }
-      removed: {},      // built-in topics you removed: { topicId: 1 }
+      // Topics you added are { id, t }, plus d and k (a description and key
+      // ideas) when they were imported with them.
+      domains: [],      // domains you created: { id, name, hue, topics: [...] }
+      presets: {},      // ready-made domains that are loaded: { domainId: 1 }, or null for all of them
+      extra: {},        // topics you added to ready-made domains: { domainId: [...] }
+      removed: {},      // ready-made topics you removed: { topicId: 1 }
       off: {},          // domains left out of draws: { domainId: 1 }
       cycle: {},        // when each domain was last started over: { domainId: timestamp }
-      libAt: 0,         // when any of the five library fields above last changed
+      libAt: 0,         // when any of the library fields above last changed
       log: [],          // every topic drawn, newest first
       gone: {},         // history entries removed while syncing: { entryId: when }
       sync: { uid: '', since: 0 },   // the account this device's data belongs to, and how far it has read
@@ -169,10 +177,20 @@
     };
   }
 
+  const cleanKeys = (list) => (Array.isArray(list) ? list.map((k) => str(k, 80)).filter(Boolean).slice(0, 6) : []);
+
+  // A topic you added, as it is stored.
+  function topicRecord(id, title, desc, keys) {
+    const t = { id: id, t: title };
+    if (desc) t.d = desc;
+    if (keys.length) t.k = keys;
+    return t;
+  }
+
   function cleanTopics(list) {
     return (Array.isArray(list) ? list : [])
       .filter((t) => t && typeof t.id === 'string' && typeof t.t === 'string' && t.t.trim())
-      .map((t) => ({ id: t.id, t: str(t.t.trim(), 80) }));
+      .map((t) => topicRecord(t.id, str(t.t.trim(), 80), str(t.d, 300), cleanKeys(t.k)));
   }
 
   // Entries from before timelines have no start: they get their dates from the
@@ -216,7 +234,7 @@
       topicId: str(e.topicId),
       title: str(e.title, 120),
       desc: str(e.desc, 300),
-      keys: Array.isArray(e.keys) ? e.keys.map((k) => str(k, 80)).filter(Boolean).slice(0, 6) : [],
+      keys: cleanKeys(e.keys),
       group: str(e.group, 80),
       domainId: str(e.domainId),
       domainName: str(e.domainName, 80),
@@ -253,8 +271,10 @@
     if (raw.extra && typeof raw.extra === 'object') {
       Object.keys(raw.extra).forEach((k) => { s.extra[k] = cleanTopics(raw.extra[k]); });
     }
-    ['removed', 'off'].forEach((k) => {
-      if (raw[k] && typeof raw[k] === 'object') Object.keys(raw[k]).forEach((id) => { if (raw[k][id]) s[k][id] = 1; });
+    // Not there: saved when every ready-made domain was always in the library, so it has them all.
+    if (!raw.presets || typeof raw.presets !== 'object' || Array.isArray(raw.presets)) s.presets = null;
+    ['removed', 'off', 'presets'].forEach((k) => {
+      if (s[k] && raw[k] && typeof raw[k] === 'object') Object.keys(raw[k]).forEach((id) => { if (raw[k][id]) s[k][id] = 1; });
     });
     if (raw.cycle && typeof raw.cycle === 'object') {
       Object.keys(raw.cycle).forEach((id) => { s.cycle[id] = num(raw.cycle[id]); });
@@ -305,20 +325,39 @@
   let view = 'draw';
   let topicId = '';           // the entry open on the topic page
   let lastTab = 'draw';       // the tab a topic page was opened from
+
+  // What is typed and ticked on the Add topics page. It is kept here and not
+  // only in the page, because every render rebuilds the page, and one often
+  // comes just as you return from the AI with its answer (see syncIfStale).
+  const adder = {
+    mode: 'ready',      // or 'ai'
+    unpicked: {},       // ready-made domains unticked: { domainId: true }
+    domains: '',
+    count: IMPORT.COUNT_DEFAULT,
+    level: 'beginner',
+    text: '',           // the AI's answer
+    found: null,        // the topics in it, once checked
+    unticked: {},       // topics in it left out: { 'domain index/topic index': true }
+    problem: ''
+  };
+
   route((location.hash || '').replace('#', ''));
   let fresh = false;          // true for the one render right after a draw
   let shownDay = dayKey(new Date());
 
   /* ---------------------------------------------------------------- *
-   * Library: built-in domains merged with your changes
+   * Library: the ready-made domains you loaded, with your changes, and your own
    * ---------------------------------------------------------------- */
 
   let domainCache = null;
   const invalidate = () => { domainCache = null; };
 
+  const presetLoaded = (id) => !state.presets || !!state.presets[id];
+  const topicOf = (x, group) => ({ id: x.id, title: x.t, desc: x.d || '', keys: x.k || [], group: group, custom: true });
+
   function allDomains() {
     if (domainCache) return domainCache;
-    const out = LIB.map((d) => {
+    const out = LIB.filter((d) => presetLoaded(d.id)).map((d) => {
       const topics = [];
       let builtinTotal = 0;
       d.groups.forEach((g) => {
@@ -330,9 +369,7 @@
         });
       });
       const removedCount = builtinTotal - topics.length;
-      (state.extra[d.id] || []).forEach((x) => {
-        topics.push({ id: x.id, title: x.t, desc: '', keys: [], group: 'Added by you', custom: true });
-      });
+      (state.extra[d.id] || []).forEach((x) => { topics.push(topicOf(x, 'Added by you')); });
       return {
         id: d.id, name: d.name, short: d.short || d.name, hue: d.hue, hint: d.hint || d.name,
         plan: d.plan || DEFAULT_PLAN, builtin: true, removedCount: removedCount, topics: topics
@@ -342,7 +379,7 @@
       out.push({
         id: c.id, name: c.name, short: c.name, hue: c.hue, hint: c.name,
         plan: DEFAULT_PLAN, builtin: false, removedCount: 0,
-        topics: c.topics.map((x) => ({ id: x.id, title: x.t, desc: '', keys: [], group: '', custom: true }))
+        topics: c.topics.map((x) => topicOf(x, ''))
       });
     });
     domainCache = out;
@@ -940,13 +977,30 @@
       '</section>';
   }
 
+  // Shown while the library is empty: two ways to fill it.
+  function welcomeHtml(tag) {
+    const topics = LIB.reduce((n, d) => n + presetSize(d), 0);
+    const way = (mode, title, text) =>
+      '<button type="button" class="way" data-action="add-page" data-arg="' + mode + '"><b>' + title + '</b><span>' + text + '</span></button>';
+    return '<section class="panel welcome">' +
+      '<' + tag + '>What do you want to study?</' + tag + '>' +
+      '<p class="soft">Topic Draw picks one topic at a time from your list. Choose how to start the list. You can add to it later.</p>' +
+      '<div class="ways">' +
+        way('ready', 'Ready-made topics', plural(LIB.length, 'domain', 'domains') + ' with ' + topics + ' topics, from software and finance to history. Take all of them or just some.') +
+        way('ai', 'Make a list with AI', 'Choose your domain, number of topics and level. Copy the prompt into any AI app, then paste its answer here.') +
+      '</div>' +
+      '<p class="soft">Or <button type="button" class="link" data-action="new-domain">add a domain by hand</button>.</p>' +
+      '</section>';
+  }
+
   function viewDraw() {
     const e = currentEntry();
     const src = source();
+    const empty = !allDomains().length;
     setTint(e ? e.hue : src.one ? src.one.hue : null);
     return '<div class="draw">' +
-      drawChips(src) +
-      '<div class="pad-col">' + padHtml(new Date(), e, src) + '</div>' +
+      (empty ? '' : drawChips(src)) +
+      '<div class="pad-col">' + (empty && !e ? welcomeHtml('h1') : padHtml(new Date(), e, src)) + '</div>' +
       // The plan and notes wait until the topic has its dates.
       '<div class="desk">' + (e && assigned(e) ? deskHtml(e) : idleHtml()) +
         '<p class="sync-line soft" data-sync-slot="line">' + syncLineHtml() + '</p></div>' +
@@ -965,6 +1019,10 @@
     const total = doms.reduce((n, d) => n + d.topics.length, 0);
     setTint(cur ? cur.hue : null);
 
+    if (!doms.length) {
+      return '<div class="page"><div class="page-head"><h1>Topics</h1></div>' + welcomeHtml('h2') + '</div>';
+    }
+
     let chips = '<div class="chips" id="lib-chips" role="group" aria-label="Domains">';
     doms.forEach((d) => {
       chips += chip({
@@ -982,10 +1040,8 @@
 
       let tools = '<label class="check"><input type="checkbox" id="use-domain"' + (state.off[cur.id] ? '' : ' checked') + '>Use when drawing</label>';
       if (usedCount) tools += '<button type="button" class="btn quiet small" data-action="restart-domain">Start over</button>';
-      if (!cur.builtin) {
-        tools += '<button type="button" class="btn quiet small" data-action="rename-domain">Rename</button>' +
-          '<button type="button" class="btn quiet small danger" data-action="delete-domain">Delete</button>';
-      }
+      if (!cur.builtin) tools += '<button type="button" class="btn quiet small" data-action="rename-domain">Rename</button>';
+      tools += '<button type="button" class="btn quiet small danger" data-action="delete-domain">Delete</button>';
 
       let lists = '';
       let lastGroup = null;
@@ -1008,7 +1064,7 @@
       if (!cur.topics.length) lists = '<p class="empty">No topics here yet. Add the first one above.</p>';
 
       const restore = cur.removedCount
-        ? '<p class="soft foot">' + plural(cur.removedCount, 'built-in topic', 'built-in topics') + ' removed. ' +
+        ? '<p class="soft foot">' + plural(cur.removedCount, 'ready-made topic', 'ready-made topics') + ' removed. ' +
           '<button type="button" class="link" data-action="restore-removed">Bring ' + (cur.removedCount === 1 ? 'it' : 'them') + ' back</button></p>'
         : '';
 
@@ -1038,9 +1094,129 @@
 
     return '<div class="page">' +
       '<div class="page-head"><div class="head-row"><h1>Topics</h1>' +
-      '<button type="button" class="btn small" id="new-domain" data-action="new-domain">New domain</button></div>' +
+      '<div class="head-tools">' +
+        '<button type="button" class="btn small primary" id="add-page" data-action="add-page">Add topics</button>' +
+        '<button type="button" class="btn small" id="new-domain" data-action="new-domain">New domain</button>' +
+      '</div></div>' +
       '<p class="soft">' + total + ' topics in ' + plural(doms.length, 'domain', 'domains') + '. Add your own, and remove the ones you will never study.</p></div>' +
       chips + panel +
+      '</div>';
+  }
+
+  /* ---------------------------------------------------------------- *
+   * View: Add topics (ready-made domains, or a list made with any AI)
+   * ---------------------------------------------------------------- */
+
+  const presetSize = (d) => d.groups.reduce((n, g) => n + g[1].length, 0);
+  const domainNamed = (name) => allDomains().find((d) => d.name.toLowerCase() === name.toLowerCase()) || null;
+  const adderPrompt = () => IMPORT.prompt(adder.domains, adder.count, adder.level);
+
+  // Ready-made domains that can be loaded: not there yet, and no domain of yours has the name.
+  const openPresets = () => LIB.filter((d) => !presetLoaded(d.id) && !domainNamed(d.name));
+  const pickedPresets = () => openPresets().filter((d) => !adder.unpicked[d.id]);
+
+  function readyHtml() {
+    const open = openPresets();
+    const picked = pickedPresets();
+    const topics = picked.reduce((n, d) => n + presetSize(d), 0);
+    const rows = LIB.map((d) => {
+      const can = open.indexOf(d) >= 0;
+      const note = can ? plural(presetSize(d), 'topic', 'topics') + ': ' + d.groups.map((g) => g[0]).join(', ')
+        : presetLoaded(d.id) ? 'Already in your topics' : 'You have a domain with this name';
+      return '<li><label class="trow pick" for="preset-' + esc(d.id) + '" style="--hue:' + num(d.hue) + '">' +
+        '<input type="checkbox" id="preset-' + esc(d.id) + '" data-preset="' + esc(d.id) + '"' +
+          (can ? (adder.unpicked[d.id] ? '' : ' checked') : ' checked disabled') + '>' +
+        '<span class="trow-main"><span class="trow-title"><span class="dot" aria-hidden="true"></span>' + esc(d.name) + '</span>' +
+        '<span class="trow-desc">' + esc(note) + '</span></span></label></li>';
+    }).join('');
+    return '<section class="panel">' +
+      '<p class="soft">' + (open.length
+        ? 'Tick the domains you want. Each topic has a short description and key ideas. You can remove topics later.'
+        : 'You have every ready-made domain already.') + '</p>' +
+      '<ul class="tlist">' + rows + '</ul>' +
+      (open.length
+        ? '<div class="panel-foot"><button type="button" class="btn primary" id="add-presets" data-action="add-presets"' + (picked.length ? '' : ' disabled') + '>' +
+            (picked.length ? 'Add ' + plural(picked.length, 'domain', 'domains') : 'Tick a domain to add') + '</button>' +
+            (picked.length ? '<span class="soft">' + topics + ' topics</span>' : '') + '</div>'
+        : '') +
+      '</section>';
+  }
+
+  // The topics in the checked answer, with what would happen to each.
+  function foundRows() {
+    return adder.found.map((d, i) => {
+      const mine = domainNamed(d.name);
+      const have = {};
+      if (mine) mine.topics.forEach((t) => { have[t.title.toLowerCase()] = true; });
+      return {
+        name: d.name,
+        mine: mine,
+        topics: d.topics.map((t, j) => ({ key: i + '/' + j, topic: t, had: !!have[t.t.toLowerCase()] }))
+      };
+    });
+  }
+
+  const wanted = (row) => !row.had && !adder.unticked[row.key];
+
+  function foundHtml() {
+    if (adder.problem) return '<p class="dlg-error" role="alert">' + esc(adder.problem) + '</p>';
+    if (!adder.found) return '';
+    const doms = foundRows();
+    const total = doms.reduce((n, d) => n + d.topics.length, 0);
+    const n = doms.reduce((k, d) => k + d.topics.filter(wanted).length, 0);
+    const add = (id) => '<button type="button" class="btn primary" id="' + id + '" data-action="add-found"' + (n ? '' : ' disabled') + '>' +
+      (n ? 'Add ' + plural(n, 'topic', 'topics') : 'Nothing to add') + '</button>';
+    return '<div class="panel-foot" role="status"><span><b>Found ' + plural(total, 'topic', 'topics') + ' in ' + plural(doms.length, 'domain', 'domains') + '.</b> ' +
+        '<span class="soft">Untick any you do not want.</span></span>' + add('add-found-a') + '</div>' +
+      doms.map((d) =>
+        '<h3 class="group">' + esc(d.name) + '</h3>' +
+        '<p class="soft found-note">' + (d.mine ? 'Adds to the domain you have' : 'New domain') + '</p>' +
+        '<ul class="tlist">' + d.topics.map((r) =>
+          '<li><label class="trow pick" for="found-' + r.key + '">' +
+            '<input type="checkbox" id="found-' + r.key + '" data-found="' + r.key + '"' + (wanted(r) ? ' checked' : '') + (r.had ? ' disabled' : '') + '>' +
+            '<span class="trow-main"><span class="trow-title">' + esc(r.topic.t) + '</span>' +
+            (r.topic.d ? '<span class="trow-desc">' + esc(r.topic.d) + '</span>' : '') + '</span>' +
+            (r.had ? '<span class="tag">Have it</span>' : '') + '</label></li>').join('') +
+        '</ul>').join('') +
+      (total > 8 ? '<div class="panel-foot">' + add('add-found-b') + '</div>' : '');
+  }
+
+  function aiHtml() {
+    return '<section class="panel ai-step">' +
+        '<div class="panel-title"><h2>1. Copy the prompt</h2></div>' +
+        '<div class="field"><label for="ai-domains">Domains</label>' +
+          '<input type="text" id="ai-domains" data-adder="domains" maxlength="300" autocomplete="off" placeholder="For example, Photography, Music theory" value="' + esc(adder.domains) + '">' +
+          '<p class="soft">One or several, separated by commas.</p></div>' +
+        '<div class="field"><label for="ai-count">Topics per domain</label>' +
+          '<input type="number" id="ai-count" data-adder="count" inputmode="numeric" min="' + IMPORT.COUNT_MIN + '" max="' + IMPORT.COUNT_MAX + '" value="' + esc(adder.count) + '"></div>' +
+        '<div class="field"><span class="label" id="ai-level-label">Level</span>' +
+          '<div class="levels" role="group" aria-labelledby="ai-level-label">' +
+            IMPORT.LEVELS.map((l) => chip({ action: 'ai-level', arg: l[0], label: l[1], on: adder.level === l[0] })).join('') +
+          '</div></div>' +
+        '<pre class="prompt" id="ai-prompt" tabindex="0" aria-label="Prompt">' + esc(adderPrompt()) + '</pre>' +
+        '<div class="panel-foot"><button type="button" class="btn primary" id="copy-prompt" data-action="copy-prompt">Copy prompt</button>' +
+          '<span class="soft">Paste it into ChatGPT, Claude, Gemini or any other AI.</span></div>' +
+      '</section>' +
+      '<section class="panel ai-step">' +
+        '<div class="panel-title"><h2>2. Paste the answer</h2></div>' +
+        '<div class="field"><label for="ai-text">The AI’s answer</label>' +
+          '<textarea id="ai-text" data-adder="text" rows="7" placeholder="Domain: Photography&#10;Exposure triangle | How aperture, shutter speed and ISO trade off | aperture; shutter speed; ISO">' + esc(adder.text) + '</textarea></div>' +
+        '<div class="panel-foot"><button type="button" class="btn" id="check-found" data-action="check-found">Check</button>' +
+          '<span class="soft">You see the topics before anything is added.</span></div>' +
+        '<div id="ai-found">' + foundHtml() + '</div>' +
+      '</section>';
+  }
+
+  function viewAdd() {
+    setTint(null);
+    return '<div class="page topic-page">' +
+      '<p class="back-row"><a class="back" href="#' + lastTab + '" data-nav="back"><span aria-hidden="true">‹ </span>' + TAB_NAMES[lastTab] + '</a></p>' +
+      '<div class="page-head"><h1>Add topics</h1></div>' +
+      '<div class="levels" role="group" aria-label="Where the topics come from">' +
+        chip({ action: 'add-page', arg: 'ready', label: 'Ready-made', on: adder.mode === 'ready' }) +
+        chip({ action: 'add-page', arg: 'ai', label: 'With AI', on: adder.mode === 'ai' }) +
+      '</div>' +
+      (adder.mode === 'ai' ? aiHtml() : readyHtml()) +
       '</div>';
   }
 
@@ -1279,12 +1455,13 @@
 
     shownDay = dayKey(new Date());
     app.innerHTML = view === 'topics' ? viewTopics() : view === 'history' ? viewHistory()
-      : view === 'calendar' ? viewCalendar() : view === 'topic' ? viewTopic() : viewDraw();
+      : view === 'calendar' ? viewCalendar() : view === 'topic' ? viewTopic() : view === 'add' ? viewAdd() : viewDraw();
     document.body.setAttribute('data-view', view);
-    // A topic page keeps the tab it was opened from lit.
-    const tab = view === 'topic' ? lastTab : view;
+    // A topic page and the Add topics page keep the tab they were opened from lit.
+    const over = view === 'topic' || view === 'add';
+    const tab = over ? lastTab : view;
     document.querySelectorAll('.nav a').forEach((a) => {
-      if (a.dataset.nav === tab) a.setAttribute('aria-current', view === 'topic' ? 'true' : 'page');
+      if (a.dataset.nav === tab) a.setAttribute('aria-current', over ? 'true' : 'page');
       else a.removeAttribute('aria-current');
     });
 
@@ -1306,21 +1483,28 @@
     render();
   }
 
-  // '#calendar', '#topic/<id>' and so on. 'back' leaves a topic page for the tab it came from.
+  // '#calendar', '#topic/<id>', '#add/ai' and so on. 'back' leaves a page opened over a tab for that tab.
   function route(target) {
     if (target === 'back') target = lastTab;
     const m = /^topic\/([\w-]+)$/.exec(target);
     if (m) {
-      if (view !== 'topic') lastTab = view;
+      if (VIEWS.indexOf(view) >= 0) lastTab = view;
       view = 'topic';
       topicId = m[1];
       return;
     }
-    view = VIEWS.indexOf(target) >= 0 && target !== 'topic' ? target : 'draw';
+    const a = /^add(?:\/(ready|ai))?$/.exec(target);
+    if (a) {
+      if (VIEWS.indexOf(view) >= 0) lastTab = view;
+      view = 'add';
+      if (a[1]) adder.mode = a[1];
+      return;
+    }
+    view = VIEWS.indexOf(target) >= 0 ? target : 'draw';
     lastTab = view;
   }
 
-  const hashFor = () => (view === 'topic' ? 'topic/' + topicId : view);
+  const hashFor = () => (view === 'topic' ? 'topic/' + topicId : view === 'add' ? 'add/' + adder.mode : view);
 
   function go(target) {
     route(target);
@@ -1468,7 +1652,9 @@
 
   const customRecord = (id) => state.domains.find((c) => c.id === id) || null;
 
-  function addTopics(domainId, titles) {
+  // Adds topics to a domain, leaving out the ones it has. Each is a title, or
+  // { t, d, k } with a description and key ideas. The caller saves and syncs.
+  function putTopics(domainId, items) {
     const d = domainById(domainId);
     if (!d) return 0;
     const have = {};
@@ -1477,18 +1663,65 @@
     if (d.builtin) list = state.extra[d.id] || (state.extra[d.id] = []);
     else list = customRecord(d.id).topics;
     let added = 0;
-    titles.forEach((raw) => {
-      const t = String(raw).replace(/\s+/g, ' ').trim().slice(0, 80);
+    items.forEach((raw) => {
+      const item = typeof raw === 'string' ? { t: raw, d: '', k: [] } : raw;
+      const t = item.t.replace(/\s+/g, ' ').trim().slice(0, 80);
       if (!t || have[t.toLowerCase()]) return;
       have[t.toLowerCase()] = true;
-      list.push({ id: 'c/' + uid(), t: t });
+      list.push(topicRecord('c/' + uid(), t, item.d, item.k));
       added++;
     });
-    if (added) {
-      invalidate();
-      touchLibrary();
-    }
+    if (added) invalidate();
     return added;
+  }
+
+  function addTopics(domainId, titles) {
+    const added = putTopics(domainId, titles);
+    if (added) touchLibrary();
+    return added;
+  }
+
+  function putDomain(name) {
+    const id = 'd/' + uid();
+    state.domains.push({ id: id, name: name, hue: CUSTOM_HUES[state.domains.length % CUSTOM_HUES.length], topics: [] });
+    invalidate();
+    return id;
+  }
+
+  // Loads ready-made domains into the library.
+  function addPresets(ids) {
+    ids.forEach((id) => {
+      if (state.presets) state.presets[id] = 1;
+      delete state.off[id];
+    });
+    state.libDomain = ids[0];
+    invalidate();
+    touchLibrary();
+  }
+
+  // Adds an AI's list to the library: [{ name, topics: [{ t, d, k }] }]. A domain
+  // you already have, going by its name, gets the topics it lacks; any other is
+  // created. Returns { topics, tooBig }.
+  function importDomains(list) {
+    const before = JSON.stringify(libraryPart());
+    let topics = 0;
+    let first = '';
+    list.forEach((d) => {
+      if (!d.topics.length) return;
+      const mine = domainNamed(d.name);
+      const id = mine ? mine.id : putDomain(d.name);
+      const added = putTopics(id, d.topics);
+      topics += added;
+      if (added && !first) first = id;
+    });
+    const tooBig = JSON.stringify(libraryPart()).length > MAX_LIBRARY;
+    if (!topics || tooBig) {
+      setLibrary(JSON.parse(before));
+      return { topics: 0, tooBig: tooBig };
+    }
+    state.libDomain = first;
+    touchLibrary();
+    return { topics: topics, tooBig: false };
   }
 
   function nameProblem(name, exceptId) {
@@ -1511,7 +1744,7 @@
    * ---------------------------------------------------------------- */
 
   const PULL_OVERLAP = 2 * 60 * 1000;   // re-read a little, in case two devices saved at the same moment
-  const LIBRARY_FIELDS = ['domains', 'extra', 'removed', 'off', 'cycle'];
+  const LIBRARY_FIELDS = ['domains', 'extra', 'removed', 'off', 'cycle', 'presets'];
 
   const sync = {
     backend: null,    // the sync service, once it has loaded
@@ -1566,7 +1799,7 @@
 
   function hasLibraryEdits() {
     return state.domains.length > 0 ||
-      ['removed', 'off', 'cycle'].some((k) => Object.keys(state[k]).length > 0) ||
+      ['removed', 'off', 'cycle', 'presets'].some((k) => Object.keys(state[k] || {}).length > 0) ||
       Object.keys(state.extra).some((k) => state.extra[k].length > 0);
   }
 
@@ -1592,6 +1825,7 @@
     Object.keys(lib.extra).forEach((k) => { addMissing(state.extra[k] || (state.extra[k] = []), lib.extra[k]); });
     Object.keys(lib.removed).forEach((k) => { state.removed[k] = 1; });
     Object.keys(lib.off).forEach((k) => { state.off[k] = 1; });
+    state.presets = state.presets && lib.presets ? Object.assign(state.presets, lib.presets) : null;
     Object.keys(lib.cycle).forEach((k) => { state.cycle[k] = Math.max(state.cycle[k] || 0, lib.cycle[k]); });
     invalidate();
   }
@@ -1656,9 +1890,17 @@
     const theirs = {};
     items.forEach((it) => { theirs[it.id] = it.updatedAt; });
     state.log.forEach((e) => { if (!(theirs[e.id] >= e.updatedAt)) state.dirty[e.id] = 1; });
-    if (theirs.library == null && hasLibraryEdits()) {
-      state.libAt = state.libAt || Date.now();
-      state.dirty.library = 1;
+    if (theirs.library == null) {
+      // History without a library: the account is from when every ready-made domain
+      // was always there, and its library was never changed. It still has them all.
+      if (!hasLibraryEdits() && items.some((it) => it.kind === 'entry')) {
+        state.presets = null;
+        invalidate();
+      }
+      if (hasLibraryEdits() || !state.presets) {
+        state.libAt = state.libAt || Date.now();
+        state.dirty.library = 1;
+      }
     }
   }
 
@@ -1849,6 +2091,7 @@
 
     draw() {
       if (openEntry()) return;   // one topic at a time
+      if (!allDomains().length) { go('add'); return; }   // nothing to draw from
       drawNew();
     },
 
@@ -2014,13 +2257,12 @@
         validate: (d) => nameProblem(d.name)
       });
       if (!data) return;
-      const id = 'd/' + uid();
-      state.domains.push({ id: id, name: data.name.trim().slice(0, 40), hue: CUSTOM_HUES[state.domains.length % CUSTOM_HUES.length], topics: [] });
-      invalidate();
+      const id = putDomain(data.name.trim().slice(0, 40));
+      const added = putTopics(id, data.topics.split(/\r?\n/));
       touchLibrary();
-      const added = addTopics(id, data.topics.split(/\r?\n/));
       state.libDomain = id;
-      commit();
+      save();
+      go('topics');
       toast('Created ' + data.name.trim() + (added ? ' with ' + plural(added, 'topic', 'topics') + '.' : '. Add its first topics below.'));
     },
 
@@ -2044,23 +2286,35 @@
 
     async 'delete-domain'() {
       const d = libDomain();
-      const rec = d && customRecord(d.id);
-      if (!rec) return;
+      if (!d) return;
       const ok = await ask({
-        title: 'Delete ' + rec.name + '?',
-        body: 'This removes the domain and its ' + plural(rec.topics.length, 'topic', 'topics') + '. Your history keeps what you already drew.',
+        title: 'Delete ' + d.name + '?',
+        body: 'This removes the domain and its ' + plural(d.topics.length, 'topic', 'topics') +
+          (d.builtin ? ', with any you added to it. You can add the ready-made topics again later.' : '.') +
+          ' Your history keeps what you already drew.',
         ok: 'Delete domain',
         danger: true
       });
-      if (!ok) return;
-      state.domains = state.domains.filter((c) => c.id !== rec.id);
-      delete state.off[rec.id];
-      if (state.domain === rec.id) state.domain = 'any';
+      if (!ok || !domainById(d.id)) return;
+      if (d.builtin) {
+        // Your changes to it go too, so that adding it again starts fresh.
+        if (!state.presets) {
+          state.presets = {};
+          LIB.forEach((x) => { state.presets[x.id] = 1; });
+        }
+        delete state.presets[d.id];
+        delete state.extra[d.id];
+        Object.keys(state.removed).forEach((id) => { if (id.indexOf(d.id + '/') === 0) delete state.removed[id]; });
+      } else {
+        state.domains = state.domains.filter((c) => c.id !== d.id);
+      }
+      delete state.off[d.id];
+      if (state.domain === d.id) state.domain = 'any';
       state.libDomain = '';
       invalidate();
       touchLibrary();
       commit();
-      toast('Deleted ' + rec.name + '.');
+      toast('Deleted ' + d.name + '.');
     },
 
     'restart-domain'() {
@@ -2105,6 +2359,67 @@
       invalidate();
       touchLibrary();
       commit();
+    },
+
+    /* Add topics page */
+
+    'add-page'(arg) {
+      go(arg ? 'add/' + arg : 'add');
+    },
+
+    'add-presets'() {
+      const picked = pickedPresets();
+      if (!picked.length) return;
+      const wasEmpty = !allDomains().length;
+      addPresets(picked.map((d) => d.id));
+      adder.unpicked = {};
+      save();
+      go(wasEmpty ? 'draw' : 'topics');
+      toast('Added ' + (picked.length === 1 ? picked[0].name : plural(picked.length, 'domain', 'domains')) +
+        ' with ' + plural(picked.reduce((n, d) => n + presetSize(d), 0), 'topic', 'topics') + '.');
+    },
+
+    'ai-level'(arg) {
+      adder.level = arg;
+      render();
+    },
+
+    async 'copy-prompt'() {
+      await copyText(adderPrompt(), {
+        done: adder.domains.trim() ? 'Prompt copied. Paste it into any AI.' : 'Prompt copied. Write your domain in it before you send it.',
+        title: 'Copy the prompt',
+        body: 'Select all of this text and copy it.',
+        label: 'Prompt',
+        rows: 10
+      });
+    },
+
+    'check-found'() {
+      const found = IMPORT.parse(adder.text);
+      adder.unticked = {};
+      adder.found = found.length ? found : null;
+      adder.problem = found.length ? '' : adder.text.trim()
+        ? 'No topics found. Copy the AI’s whole answer, including the “Domain:” lines.'
+        : 'Paste the AI’s answer first.';
+      render();
+    },
+
+    'add-found'() {
+      if (!adder.found) return;
+      const list = foundRows().map((d) => ({ name: d.name, topics: d.topics.filter(wanted).map((r) => r.topic) }));
+      const wasEmpty = !allDomains().length;
+      const got = importDomains(list);
+      if (!got.topics) {
+        render();
+        toast(got.tooBig ? 'That is more than your library can hold. Untick some topics and try again.' : 'Nothing new to add.');
+        return;
+      }
+      adder.text = '';
+      adder.found = null;
+      adder.unticked = {};
+      save();
+      go(wasEmpty ? 'draw' : 'topics');
+      toast('Added ' + plural(got.topics, 'topic', 'topics') + '.');
     },
 
     /* History page */
@@ -2181,7 +2496,7 @@
     async erase() {
       const ok = await ask({
         title: 'Erase everything?',
-        body: 'This clears your history, notes and the topics and domains you added. The built-in topics come back as they were.' +
+        body: 'This clears your history, notes, topics and domains. You start again with an empty list.' +
           (state.sync.uid ? ' It also clears them from your account, on every device.' : ''),
         ok: 'Erase everything',
         danger: true
@@ -2195,13 +2510,14 @@
         state.log.forEach((e) => { state.gone[e.id] = now; state.dirty[e.id] = 1; });
         state.log = [];
         state.domains = [];
-        ['extra', 'removed', 'off', 'cycle'].forEach((k) => { state[k] = {}; });
+        ['extra', 'removed', 'off', 'cycle', 'presets'].forEach((k) => { state[k] = {}; });
         state.domain = 'any';
         state.libDomain = '';
         touchLibrary();
       }
       invalidate();
-      commit();
+      save();
+      go('draw');
       toast('Everything erased.');
     },
 
@@ -2282,12 +2598,34 @@
       if (state.off[state.domain]) state.domain = 'any';
       touchLibrary();
       commit();
+    } else if (t.matches('[data-preset]')) {
+      if (t.checked) delete adder.unpicked[t.dataset.preset]; else adder.unpicked[t.dataset.preset] = true;
+      render();
+    } else if (t.matches('[data-found]')) {
+      if (t.checked) delete adder.unticked[t.dataset.found]; else adder.unticked[t.dataset.found] = true;
+      render();
+    } else if (t.id === 'ai-count') {
+      adder.count = IMPORT.clampCount(t.value);
+      t.value = adder.count;
+      $('#ai-prompt').textContent = adderPrompt();
     }
   });
 
   let notesTimer = 0;
   app.addEventListener('input', (ev) => {
     const t = ev.target;
+    if (t.matches('[data-adder]')) {
+      adder[t.dataset.adder] = t.value;
+      if (t.dataset.adder === 'text') {
+        // What was found belongs to the text that was checked.
+        adder.found = null;
+        adder.problem = '';
+        $('#ai-found').innerHTML = '';
+      } else {
+        $('#ai-prompt').textContent = adderPrompt();
+      }
+      return;
+    }
     if (!t.matches('[data-notes]')) return;
     const host = t.closest('[data-entry]');
     const e = host && state.log.find((x) => x.id === host.dataset.entry);

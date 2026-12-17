@@ -1,5 +1,6 @@
 /*
- * The built-in topic library.
+ * The ready-made topic library. A new visitor starts with no topics and can
+ * load these domains from the Add topics page.
  *
  * Each domain has:
  *   id     stable key (do not change once people have history)
@@ -9,7 +10,7 @@
  *   plan   four study prompts used to build the plan for a drawn topic
  *   groups [group name, [ [title, one-line description, "key idea|key idea|key idea"], ... ]]
  *
- * To add a built-in topic, add a row. Topics added from the site itself
+ * To add a ready-made topic, add a row. Topics added from the site itself
  * are stored in the browser, not in this file.
  */
 window.TOPIC_LIBRARY = [

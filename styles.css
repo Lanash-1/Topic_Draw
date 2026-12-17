@@ -1044,6 +1044,78 @@ a.soft { text-underline-offset: 2px; }
 .tl-panel .link-row { padding-top: 12px; }
 
 /* --------------------------------------------------------------------------
+   Welcome and the Add topics page
+   -------------------------------------------------------------------------- */
+
+.head-tools { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+
+.welcome { display: flex; flex-direction: column; gap: 14px; padding: 24px 20px; }
+
+.welcome h1, .welcome h2 {
+  font: 900 clamp(38px, 10vw, 52px)/.92 var(--font-display);
+  letter-spacing: .02em;
+  text-transform: uppercase;
+}
+
+.ways { display: grid; gap: 10px; }
+
+.way {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 16px;
+  border: 1.5px solid var(--ink);
+  border-radius: 12px;
+  background: var(--sheet);
+  text-align: left;
+}
+
+.way:hover { background: var(--wall); }
+.way b { font-size: 17px; }
+.way span { color: var(--ink-soft); font-size: 14.5px; line-height: 1.45; }
+
+.levels { display: flex; flex-wrap: wrap; gap: 8px; }
+.panel-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-top: 16px; }
+.btn:disabled { opacity: .5; cursor: default; }
+
+.pick { cursor: pointer; }
+.pick input { flex: none; width: 20px; height: 20px; margin: 0 2px 0 0; }
+.pick:has(input:disabled) { cursor: default; }
+.pick:has(input:disabled) .trow-main { opacity: .6; }
+.pick .dot { display: inline-block; margin-right: 8px; vertical-align: .06em; }
+
+.ai-step .field { display: flex; flex-direction: column; gap: 6px; margin-top: 16px; }
+.field label, .field .label { font-size: 14px; font-weight: 600; }
+.field .soft { font-size: 13px; }
+
+input[type="number"] {
+  width: 110px;
+  height: 46px;
+  padding: 0 14px;
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  background: var(--sheet);
+  color: var(--ink);
+  font-size: 16px;
+}
+
+.prompt {
+  max-height: 260px;
+  margin: 18px 0 0;
+  padding: 14px;
+  overflow: auto;
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  background: var(--wall);
+  font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+#ai-found .dlg-error { margin-top: 14px; }
+.found-note { margin-top: 8px; font-size: 13px; }
+
+/* --------------------------------------------------------------------------
    Dialog and toast
    -------------------------------------------------------------------------- */
 
