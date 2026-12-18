@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy policy · Topic Draw</title>
+<meta name="description" content="What Topic Draw keeps on your device, what it syncs when you sign in, and how to delete it.">
+<link rel="icon" href="favicon.ico" sizes="32x32">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<style>
+  :root {
+    --wall: #ebedf0; --sheet: #fff; --ink: #15181d; --ink-soft: #5c6370; --rule: #d4d8df; --red: #d32a1e;
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --wall: #111317; --sheet: #1c1f26; --ink: #eceef2; --ink-soft: #a1a8b5; --rule: #323743; --red: #ff6b5e; }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--wall); color: var(--ink);
+    font: 16px/1.6 "Avenir Next", "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif;
+  }
+  main {
+    max-width: 44rem; margin: 2rem auto; padding: 2rem clamp(1.25rem, 4vw, 2.75rem) 2.5rem;
+    background: var(--sheet); border-radius: 12px; box-shadow: 0 1px 0 rgba(21,24,29,.05), 0 24px 46px -24px rgba(21,24,29,.38);
+  }
+  header { display: flex; align-items: center; gap: .75rem; margin-bottom: 1.5rem; }
+  header a { display: flex; align-items: center; gap: .6rem; color: inherit; text-decoration: none; font-weight: 700; letter-spacing: .02em; }
+  h1 { font-size: 1.9rem; line-height: 1.2; margin: 0 0 .25rem; }
+  h2 { font-size: 1.15rem; margin: 2rem 0 .5rem; padding-top: 1rem; border-top: 1px solid var(--rule); }
+  .updated { color: var(--ink-soft); margin: 0 0 1.25rem; }
+  .short { border-left: 4px solid var(--red); padding: .25rem 0 .25rem 1rem; margin: 1.25rem 0; }
+  ul { padding-left: 1.25rem; }
+  li { margin: .35rem 0; }
+  a { color: var(--red); }
+  @media (max-width: 40rem) { main { margin: 0; border-radius: 0; box-shadow: none; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <a href="./"><img src="icon.svg" alt="" width="32" height="32">Topic Draw</a>
+  </header>
+
+  <h1>Privacy policy</h1>
+  <p class="updated">Last updated 18 December 2026</p>
+
+  <p>This policy covers the Topic Draw Android app (<code>com.codigitech.topicdrawmobile</code>) and the Topic Draw web app at
+    <a href="https://lanash-1.github.io/Topic_Draw/">lanash-1.github.io/Topic_Draw</a>, both made by Codigitech.</p>
+
+  <p class="short">Topic Draw works without an account and keeps your topics and notes on your device. It shows no ads and has no analytics or tracking.
+    If you choose to sign in with Google to sync, your library is stored in our Firebase project so it can reach your other devices.</p>
+
+  <h2>What stays on your device</h2>
+  <ul>
+    <li>Your domains and topics, the topics you draw, their dates, study plans, ticked steps, notes and reviews. The Android app keeps them in its private storage; the web app keeps them in your browser's local storage.</li>
+    <li>On-device AI (Android). The language model runs on your phone. What you ask it and what it writes (topic descriptions, key ideas, quiz questions) never leaves the phone and is not synced.</li>
+    <li>Reminders and the home-screen widget work on the phone alone.</li>
+    <li>If you have turned on Android's backup to your Google account, Android may include the app's data in that backup. Google handles that backup under your Google account settings.</li>
+    <li>When you export notes as Markdown, the file goes where you choose to save or share it.</li>
+  </ul>
+
+  <h2>Sync with a Google account (optional)</h2>
+  <ul>
+    <li>Signing in uses Google sign-in through Firebase Authentication, run by Google. It gives us your Google account's email address, name, profile photo link and a user ID.</li>
+    <li>While you are signed in, your library and study entries (the items listed above, but never the AI's output) are stored in Cloud Firestore under your user ID, so your other devices can load them.</li>
+    <li>For now sync is limited to the developer's own account while a paid sync option is prepared. Other accounts are signed out again and their data stays on the device, but the sign-in still creates a Firebase Authentication record with the email, name and user ID above. You can have it deleted at any time (see below).</li>
+    <li>Data travels over encrypted connections (HTTPS). Firebase stores it on Google's servers; see <a href="https://firebase.google.com/support/privacy">Privacy and Security in Firebase</a>.</li>
+    <li>Your synced data is used only to sync it back to you. We do not sell it, share it with anyone or use it for advertising.</li>
+  </ul>
+
+  <h2>Downloads and links</h2>
+  <ul>
+    <li>When you ask for the AI model, the Android app downloads it from Hugging Face (huggingface.co). As with any download, Hugging Face sees your IP address; see the <a href="https://huggingface.co/privacy">Hugging Face privacy policy</a>. Nothing else is sent.</li>
+    <li>Study links open Google Search, YouTube, Wikipedia or Claude in your browser, with the topic in the link. Those sites' own policies apply once you open them.</li>
+    <li>The web app loads its fonts from Google Fonts and, when you use sync, the Firebase code from Google's servers.</li>
+  </ul>
+
+  <h2>What Topic Draw does not do</h2>
+  <ul>
+    <li>No ads, no analytics, no crash reporting, no tracking across apps or sites.</li>
+    <li>No access to your location, contacts, photos, camera or microphone.</li>
+    <li>No selling or sharing of personal data.</li>
+  </ul>
+
+  <h2 id="delete">Deleting your data and account</h2>
+  <ul>
+    <li><strong>On your device:</strong> delete topics or entries in the app, or uninstall the app or clear its data. On the web, clear the site's data in your browser. Signing out on Android also removes the synced copy from the phone.</li>
+    <li><strong>Your account and synced data:</strong> email <a href="mailto:lanash.unofficial@gmail.com?subject=Delete%20my%20Topic%20Draw%20account">lanash.unofficial@gmail.com</a> from the Google account you signed in with, with the subject "Delete my Topic Draw account". We delete the Firebase Authentication account and everything stored under its user ID within 30 days and reply when it is done. No copy is kept.</li>
+  </ul>
+
+  <h2>Children</h2>
+  <p>Topic Draw is a study tool for a general audience and is not directed at children under 13.</p>
+
+  <h2>Changes</h2>
+  <p>If this policy changes, this page is updated and the date at the top changes with it.</p>
+
+  <h2>Contact</h2>
+  <p>Codigitech · <a href="mailto:lanash.unofficial@gmail.com">lanash.unofficial@gmail.com</a></p>
+</main>
+</body>
+</html>
