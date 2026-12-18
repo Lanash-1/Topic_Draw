@@ -194,13 +194,17 @@ b { font-weight: 600; }
   }
 
   .wordmark {
-    display: block;
+    display: flex;
+    align-items: center;
+    gap: 12px;
     color: var(--ink);
     font: 900 25px/1 var(--font-display);
     letter-spacing: .12em;
     text-decoration: none;
     text-transform: uppercase;
   }
+
+  .wordmark img { flex: none; display: block; }
 
   .nav {
     position: static;
